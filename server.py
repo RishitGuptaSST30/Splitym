@@ -312,12 +312,12 @@ def authenticate(db, action, payload, token):
 def get_entries(db, group, member, approved_only=False):
     entries = [dict(row) for row in db.execute('''SELECT id, payer, kind, status, amount, reason, method,
                occurred_at, split_mode, recipient FROM entries WHERE group_id = ?
-               AND (status = 'approved' OR (payer = ? AND ? = 0))
+               AND (status = 'approved' OR (payer = ? AND NOT ?))
                ORDER BY occurred_at DESC, id DESC''', (group, member, approved_only))]
     shares = {}
     for row in db.execute('''SELECT entry_id, member_id AS member, shares.amount FROM shares
                              JOIN entries ON entries.id = shares.entry_id WHERE group_id = ?
-                             AND (status = 'approved' OR (payer = ? AND ? = 0)) ORDER BY member_id''',
+                             AND (status = 'approved' OR (payer = ? AND NOT ?)) ORDER BY member_id''',
                           (group, member, approved_only)):
         shares.setdefault(row['entry_id'], []).append({'member': row['member'], 'amount': row['amount']})
     for entry in entries:
