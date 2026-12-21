@@ -27,6 +27,7 @@ except ImportError:  # Local SQLite development does not require psycopg.
 
 ROOT = Path(__file__).resolve().parent
 DB = Path(os.environ.get('ROOMTAB_DB', ROOT / 'roomtab.sqlite3'))
+STATIC_ROOT = ROOT / 'static' if (ROOT / 'static').is_dir() else ROOT
 DATABASE_URL = os.environ.get('DATABASE_URL')
 IST = timezone(timedelta(hours=5, minutes=30))
 COOKIE = 'roomtab_session'
@@ -461,7 +462,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path in ASSETS:
             filename, content_type = ASSETS[path]
-            self.respond(200, (ROOT / 'static' / filename).read_bytes(), content_type)
+            self.respond(200, (STATIC_ROOT / filename).read_bytes(), content_type)
         elif path == '/api/state':
             with database(write=True) as db:
                 purge_old_entries(db)
