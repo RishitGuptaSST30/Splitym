@@ -1,2 +1,51 @@
-# Splitym
+# splitym
+
 splitym is a shared expense ledger for hostel groups.
+
+The app uses SQLite locally. When the `DATABASE_URL` environment variable is set, it uses PostgreSQL instead, which is the recommended setup for Railway hosting.
+
+## Open the app
+
+On Windows, double-click **Start splitym.cmd**. It starts the server and opens splitym in your browser. Keep the server window open while you use it.
+
+You can also run `python server.py` in this folder and open [splitym](http://127.0.0.1:8765). The app requires Python 3.10 or newer and uses only the standard library. SQLite stores the data in `roomtab.sqlite3` alongside the server.
+
+## Railway deployment
+
+Create a Railway project with two services: the splitym app and PostgreSQL. Add this reference variable to the app service:
+
+```text
+DATABASE_URL=${{Postgres.DATABASE_URL}}
+```
+
+Railway uses `railway.json` to start the app with `python server.py`. After the first deployment, generate a public domain for the app service. The app service should use the private PostgreSQL URL; the database does not need to be publicly exposed.
+
+To copy the existing local SQLite data into Railway PostgreSQL, set `DATABASE_URL` to the Railway connection URL locally and run:
+
+```bash
+python migrate_sqlite_to_postgres.py
+```
+
+The migration is optional. If you skip it, Railway starts with an empty ledger.
+
+## Share a group
+
+Choose **Create a group** from the welcome screen. Choose **Invite** to see the group code. Each friend opens the same splitym server, selects **Join with a code**, and creates their own sign-in. Keep the group code, name and password to sign in again.
+
+For a trial with friends on the same trusted private network, stop the local server and start it with these settings in PowerShell.
+
+```powershell
+$env:ROOMTAB_HOST = '0.0.0.0'
+python server.py
+```
+
+Open splitym using your PC’s private IPv4 address and port `8765`. Friends need to open that same address on their phones. The local firewall and Wi-Fi must allow devices to reach the server. Everyone shares the host’s database, so the host must keep the server running. For access across different networks, this build would need an HTTPS deployment.
+
+## How balances work
+
+- Pay on your own, then create an **Online** or **Cash** expense with the amount, people, reason, date and time. Equal splits are the default. Custom shares must add up to the bill.
+- **Review ticket** saves a private draft. You can edit it or come back later. **Approve ticket** posts it to the group and updates the affected pairs’ balances.
+- A positive amount means someone owes you. A negative amount means you owe them. Payments made for one another offset automatically.
+- Use **Settle up** next to someone you owe on **Overview** or **People**. Submit a settlement ticket with the amount you repaid, date and time. A ticket can record part or all of your current debt.
+- The reminder appears in the app on the last calendar day of each month in India Standard Time when you have an outstanding balance.
+- The ledger keeps a rolling 37-day history. Expenses and settlements older than 37 days are automatically deleted when the app is used; groups, members and login accounts are retained.

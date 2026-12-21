@@ -1,0 +1,56 @@
+"""Copy the existing SQLite ledger into the PostgreSQL database in DATABASE_URL."""
+
+import os
+import sqlite3
+import sys
+
+import psycopg
+
+
+TABLES = ('groups', 'members', 'sessions', 'entries', 'shares')
+
+
+def main():
+    database_url = os.environ.get('DATABASE_URL')
+    if not database_url:
+        raise SystemExit('Set DATABASE_URL to the Railway PostgreSQL connection URL first.')
+
+    sqlite_path = os.environ.get('ROOMTAB_DB', 'roomtab.sqlite3')
+    source = sqlite3.connect(sqlite_path)
+    source.row_factory = sqlite3.Row
+    target = psycopg.connect(database_url)
+    try:
+        with target.cursor() as cursor:
+            for table in TABLES:
+                rows = source.execute(f'SELECT * FROM {table}').fetchall()
+                if not rows:
+                    continue
+                columns = rows[0].keys()
+                names = ', '.join(columns)
+                placeholders = ', '.join(['%s'] * len(columns))
+                cursor.executemany(
+                    f'INSERT INTO {table} ({names}) VALUES ({placeholders}) ON CONFLICT DO NOTHING',
+                    [tuple(row) for row in rows],
+                )
+                print(f'{table}: copied {len(rows)} row(s)')
+            for table in ('groups', 'members', 'entries'):
+                cursor.execute(
+                    "SELECT setval(pg_get_serial_sequence(%s, 'id'), COALESCE(MAX(id), 1), MAX(id) IS NOT NULL) FROM "
+                    + table,
+                    (table,),
+                )
+        target.commit()
+    except Exception:
+        target.rollback()
+        raise
+    finally:
+        source.close()
+        target.close()
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except psycopg.Error as error:
+        print(f'PostgreSQL error: {error}', file=sys.stderr)
+        raise SystemExit(1) from error
