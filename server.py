@@ -83,7 +83,8 @@ class PostgresDatabase:
         return PostgresCursor(self.connection.execute(PostgresCursor.sql(query), params))
 
     def executemany(self, query, params):
-        self.connection.executemany(PostgresCursor.sql(query), params)
+        with self.connection.cursor() as cursor:
+            cursor.executemany(PostgresCursor.sql(query), params)
 
     def executescript(self, script):
         for statement in script.split(';'):
