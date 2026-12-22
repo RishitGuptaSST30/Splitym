@@ -12,6 +12,7 @@ const icons = {
   overview: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.3"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.3"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.3"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.3"/>',
   activity: '<path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21zM8.5 8h7M8.5 12h7"/>',
   people: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2M16 5a3 3 0 0 1 0 6m1 3a4 4 0 0 1 4 4v2"/>',
+  invite: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2M19 7v6m-3-3h6"/>',
   home: '<path d="m3 10 9-7 9 7v10h-6v-6H9v6H3z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   right: '<path d="m9 6 6 6-6 6"/>',
@@ -94,6 +95,18 @@ function navButton(label, key) {
   return `<button type="button" data-page="${key}" ${page === key ? 'aria-current="page"' : ''}>${icon(key)} ${label}</button>`;
 }
 
+function groupMembers(me, title) {
+  const members = [me, ...state.members.filter(member => member.id !== state.me)];
+  return `<section class="group-members" id="group-members" popover aria-labelledby="group-members-title" tabindex="-1" autofocus>
+    <div class="group-members-head">
+      <h2 id="group-members-title">${title} members</h2>
+      <button type="button" class="square-btn" data-action="invite" aria-label="Invite members" title="Invite members">${icon('invite')}</button>
+    </div>
+    <ul class="group-member-list">${members.map(member => `<li>${avatar(member)}
+      <span>${escape(member.name)}${member.id === state.me ? ' <small>(You)</small>' : ''}</span></li>`).join('')}</ul>
+  </section>`;
+}
+
 function render(preserveUpi = false) {
   if (!state?.me) {
     app.innerHTML = `<main class="welcome">
@@ -123,7 +136,7 @@ function render(preserveUpi = false) {
           ${navButton('Overview', 'overview')}${navButton('Activity', 'activity')}${navButton('People', 'people')}
         </nav>
         <div class="side-bottom">
-          <button class="group-button" type="button" data-action="account">
+          <button class="group-button" type="button" popovertarget="group-members">
             <span class="group-icon">${icon('home')}</span>
             <span><strong>${title}</strong><small>${state.members.length} ${state.members.length === 1 ? 'member' : 'members'}</small></span>
             ${icon('right')}
@@ -135,6 +148,7 @@ function render(preserveUpi = false) {
           <div class="group-context">
             <img class="brand-mark mobile-brand" src="/favicon.ico" width="35" height="35" alt="Splitym">
             <span class="group-title">${title}</span>
+            <button class="group-title mobile-group-button" type="button" popovertarget="group-members">${title}</button>
           </div>
           <div class="toolbar">
             <button class="btn primary" type="button" data-action="expense">${icon('plus')} New expense</button>
@@ -143,7 +157,8 @@ function render(preserveUpi = false) {
         </header>
         <main class="page" id="main" tabindex="-1">${page === 'people' ? peoplePage() : page === 'activity' ? activityPage() : dashboard(me)}</main>
       </div>
-    </div>`;
+    </div>
+    ${groupMembers(me, title)}`;
   if (upiCard) {
     document.querySelector('#upi-card').replaceWith(upiCard);
     upiFocus?.focus({ preventScroll: true });
@@ -614,7 +629,10 @@ document.addEventListener('click', event => {
   if (data.action === 'close') closeDialog();
   if (data.action === 'expense') expenseForm();
   if (data.action === 'account') account();
-  if (data.action === 'invite') invite();
+  if (data.action === 'invite') {
+    button.closest('#group-members')?.hidePopover();
+    invite();
+  }
   if (data.action === 'logout') mutate(button, async () => {
     await api('/logout', {});
     closeDialog();
