@@ -36,6 +36,8 @@ let lastOpener;
 let updating = false;
 let mutationVersion = 0;
 let billWizard;
+let billScanRetryAt = 0;
+let billScanTimer;
 
 function icon(name) {
   return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
@@ -354,14 +356,15 @@ function methodField(active = 'online') {
 }
 
 function chooseExpense() {
+  const pause = billScanPauseMessage();
   openDialog('New expense', `
     <div class="bill-choice-list">
-      <button type="button" class="bill-choice bill-choice-featured" data-action="bill-expense" autofocus>
+      <button type="button" class="bill-choice bill-choice-featured" data-action="bill-expense" ${pause ? 'disabled' : 'autofocus'}>
         <span class="bill-choice-icon">${icon('camera')}</span>
-        <span><strong>Split by Bill</strong><small>Scan or upload a bill and automatically split individual items.</small></span>
+        <span><strong>Split by Bill</strong><small aria-live="polite">${escape(pause || 'Scan or upload a bill and automatically split individual items.')}</small></span>
         ${icon('right')}
       </button>
-      <button type="button" class="bill-choice" data-action="manual-expense">
+      <button type="button" class="bill-choice" data-action="manual-expense" ${pause ? 'autofocus' : ''}>
         <span class="bill-choice-icon">${icon('plus')}</span>
         <span><strong>Manual Expense</strong><small>Enter an amount and choose how to split it.</small></span>
         ${icon('right')}
@@ -369,11 +372,38 @@ function chooseExpense() {
     </div>`);
 }
 
+function billScanPauseMessage() {
+  return billScanRetryAt > Date.now() / 1000 ?
+    `Gemini’s scan limit was reached. Available again after ${fullDate.format(new Date(billScanRetryAt * 1000))}.` : '';
+}
+
+function updateBillScanPause(retryAt) {
+  const current = Date.now() / 1000;
+  const next = Math.max(Number.isSafeInteger(retryAt) && retryAt > current ? retryAt : 0,
+    billScanRetryAt > current ? billScanRetryAt : 0);
+  if (next === billScanRetryAt) return;
+  billScanRetryAt = next;
+  clearTimeout(billScanTimer);
+  if (next) billScanTimer = setTimeout(() => updateBillScanPause(0), Math.min(2_147_483_647, next * 1000 - Date.now() + 10));
+  const button = dialog.open && dialog.querySelector('[data-action="bill-expense"]');
+  if (button) {
+    const pause = billScanPauseMessage();
+    const focused = document.activeElement === button;
+    button.disabled = Boolean(pause);
+    button.querySelector('small').textContent = pause || 'Scan or upload a bill and automatically split individual items.';
+    if (pause && focused) dialog.querySelector('[data-action="manual-expense"]').focus();
+  }
+  billWizard?.syncScanPause();
+}
+
 function startBillSplit() {
+  if (billScanPauseMessage()) return;
   const member = state.me;
   billWizard = createBillWizard({
     member,
     members: () => state.members ?? [],
+    scanPauseMessage: billScanPauseMessage,
+    pauseScanning: updateBillScanPause,
     exit: manual => {
       billWizard.dispose();
       billWizard = null;
@@ -586,6 +616,7 @@ async function refresh({ force = false } = {}) {
     closeDialog();
   }
   state = next;
+  updateBillScanPause(next.bill_scan_retry_at);
   if (changed || force) render(preserveUpi);
   if (groupChanged && next.me) showNotifications(true);
 }

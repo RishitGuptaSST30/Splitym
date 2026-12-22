@@ -237,6 +237,8 @@ def init_db():
         db.execute('''CREATE TABLE IF NOT EXISTS bill_scan_usage (
                       hour BIGINT NOT NULL, account_id INTEGER NOT NULL, scans INTEGER NOT NULL,
                       PRIMARY KEY(hour, account_id))''')
+        db.execute('''CREATE TABLE IF NOT EXISTS bill_scan_cooldown (
+                      id INTEGER PRIMARY KEY CHECK(id = 1), retry_at BIGINT NOT NULL)''')
 
 
 def now():
@@ -566,6 +568,8 @@ def session_state(db, session):
     groups = account_groups(db, session['account_id'])
     viewer = active_member(db, session, groups)
     state = group_state(db, viewer) if viewer else {'me': None}
+    if viewer and (retry_at := bill_scan_retry_time(db)):
+        state['bill_scan_retry_at'] = retry_at
     return {**state, 'account': dict(profile), 'groups': [
         {'id': group['id'], 'name': group['name'], 'member_count': group['member_count']} for group in groups
     ]}
@@ -610,6 +614,18 @@ def reserve_bill_scan(db, account):
             WHERE bill_scan_usage.scans < ? RETURNING scans''', (hour, scope, limit)).fetchone()
         if not accepted:
             raise AppError('The hourly bill scan limit has been reached. Try again later or enter the items.', 429)
+
+
+def bill_scan_retry_time(db):
+    row = db.execute('SELECT retry_at FROM bill_scan_cooldown WHERE id = 1 AND retry_at > ?',
+                     (int(now().timestamp()),)).fetchone()
+    return row['retry_at'] if row else None
+
+
+def pause_bill_scans(db, retry_at):
+    db.execute('''INSERT INTO bill_scan_cooldown(id, retry_at) VALUES (1, ?)
+                  ON CONFLICT(id) DO UPDATE SET retry_at = excluded.retry_at
+                  WHERE bill_scan_cooldown.retry_at < excluded.retry_at''', (retry_at,))
 
 
 def save_bill_expense(db, viewer, payload):
@@ -755,6 +771,8 @@ class Handler(BaseHTTPRequestHandler):
                             '/api/bills/review', '/api/bills/preview', '/api/expenses/bill'))
                         result = self.update(db, viewer, path, payload)
             self.respond(200, result, cookie=cookie)
+        except bill_scan.ScanQuotaError as error:
+            self.respond(429, {'error': str(error), 'bill_scan_retry_at': error.retry_at})
         except (AppError, BillError) as error:
             self.respond(error.status, {'error': str(error)})
         except TimeoutError:
@@ -786,6 +804,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not session:
                     raise AppError('Sign in to scan a bill.', 401)
                 self.request_viewer(db, session, require_group=True)
+                if retry_at := bill_scan_retry_time(db):
+                    raise bill_scan.ScanQuotaError(retry_at)
                 key = bill_scan.configured_key()
                 reserve_bill_scan(db, session['account_id'])
             # No database transaction is held during upload, decoding or vision processing.
@@ -797,7 +817,13 @@ class Handler(BaseHTTPRequestHandler):
             if len(body) != length:
                 raise AppError('The image upload was interrupted. Select the image and try again.')
             image = bill_scan.prepare_image(body, content_type)
-            return bill_scan.scan(image, key)
+            try:
+                return bill_scan.scan(image, key)
+            except bill_scan.ScanQuotaError as error:
+                with database(write=True) as db:
+                    pause_bill_scans(db, error.retry_at)
+                    retry_at = bill_scan_retry_time(db)
+                raise bill_scan.ScanQuotaError(retry_at or error.retry_at) from None
         finally:
             bill_scan.SCAN_SLOTS.release()
 

@@ -124,7 +124,7 @@ async function billImageElement(url) {
   return image;
 }
 
-function wizardCapture({ imageUrl, warning, streaming, hasDraft }) {
+function wizardCapture({ imageUrl, warning, streaming, hasDraft, scanPause }) {
   return `<form class="form-stack">
     <div class="bill-preview">
       ${streaming ? '<video autoplay playsinline muted aria-label="Receipt camera preview"></video>' :
@@ -139,11 +139,12 @@ function wizardCapture({ imageUrl, warning, streaming, hasDraft }) {
       ${imageUrl && !streaming ? '<button class="btn secondary" type="button" data-bill-action="rotate">Rotate photo</button>' : ''}
     </div>
     <p class="hint">JPG, PNG or WebP. Splitym sends the photo to Google Gemini to read the receipt. Cover personal details before scanning.</p>
+    <p class="bill-warning" data-bill-scan-pause role="status" ${scanPause ? '' : 'hidden'}>${escape(scanPause)}</p>
     <p class="error" role="alert" hidden></p>
     <div class="dialog-actions bill-actions">
       <button class="text-btn" type="button" data-bill-action="manual">Manual Expense</button>
       <button class="btn secondary" type="button" data-bill-action="${hasDraft ? 'resume' : 'enter'}">${hasDraft ? 'Return to items' : 'Enter items yourself'}</button>
-      <button class="btn primary" type="submit" ${imageUrl && !streaming ? '' : 'disabled'}>Scan Bill</button>
+      <button class="btn primary" type="submit" ${imageUrl && !streaming && !scanPause ? '' : 'disabled'}>Scan Bill</button>
     </div>
   </form>`;
 }
@@ -260,7 +261,7 @@ function wizardConfirm(details, preview, members) {
   </form>`;
 }
 
-function createBillWizard({ member, members, exit, saved }) {
+function createBillWizard({ member, members, scanPauseMessage, pauseScanning, exit, saved }) {
   let step = 0;
   let imageBlob, imageUrl, warning, draft, bill, review, assignments, preview;
   let stream, cameraVersion = 0, imageVersion = 0;
@@ -304,6 +305,16 @@ function createBillWizard({ member, members, exit, saved }) {
     errorMessage(new Error(message));
   }
 
+  function syncScanPause() {
+    if (disposed || step !== 0) return;
+    const message = dialog.querySelector('[data-bill-scan-pause]');
+    if (!message) return;
+    const pause = scanPauseMessage();
+    message.textContent = pause;
+    message.hidden = !pause;
+    dialog.querySelector('[data-bill-screen] [type="submit"]').disabled = Boolean(pause || pending || stream || !imageBlob);
+  }
+
   function openStep(next, focusSelector = '[data-bill-progress]') {
     if (disposed) return;
     if (next !== 0) {
@@ -313,7 +324,8 @@ function createBillWizard({ member, members, exit, saved }) {
     step = next;
     const people = activeMembers();
     const screen = [
-      () => wizardCapture({ imageUrl, warning, streaming: Boolean(stream), hasDraft: Boolean(draft) }),
+      () => wizardCapture({ imageUrl, warning, streaming: Boolean(stream), hasDraft: Boolean(draft),
+        scanPause: scanPauseMessage() }),
       () => wizardReview(draft, currencyUnknown, details),
       () => wizardAssign(draft, review, people),
       () => wizardConfirm(details, preview, people),
@@ -566,6 +578,7 @@ function createBillWizard({ member, members, exit, saved }) {
       fields.forEach(control => { control.disabled = false; });
       form.removeAttribute('aria-busy');
       submitButton.textContent = label;
+      syncScanPause();
     }
   }
 
@@ -573,7 +586,7 @@ function createBillWizard({ member, members, exit, saved }) {
     event.preventDefault();
     if (pending) return;
     const form = event.target;
-    if (step === 0 && imageBlob && !stream) {
+    if (step === 0 && imageBlob && !stream && !scanPauseMessage()) {
       if (draft && !window.confirm('Scanning this image will replace the current bill items and assignments. Continue?')) return;
       stopCamera();
       run(form, 'scan', async signal => {
@@ -588,6 +601,10 @@ function createBillWizard({ member, members, exit, saved }) {
             body: imageBlob, signal,
           });
           const receipt = await response.json();
+          if (response.status === 429 && Number.isSafeInteger(receipt.bill_scan_retry_at)) {
+            if (!disposed) pauseScanning(receipt.bill_scan_retry_at);
+            return;
+          }
           if (!response.ok) throw new Error(receipt.error || 'The bill could not be scanned. Try again.');
           if (disposed) return;
           draft = makeBillDraft(receipt);
@@ -624,5 +641,5 @@ function createBillWizard({ member, members, exit, saved }) {
     }
   }
 
-  return { open: () => openStep(0), dispose, requestClose, get saving() { return pending === 'save'; } };
+  return { open: () => openStep(0), dispose, requestClose, syncScanPause, get saving() { return pending === 'save'; } };
 }

@@ -65,11 +65,13 @@ Install the image decoder with `python -m pip install -r requirements.txt`. Crea
 
 Splitym removes image metadata and sends the photo to Gemini with interaction storage disabled. Cover personal details, payment identifiers and private addresses before using the Gemini free tier. The server allows scan uploads up to 8 MiB, with hourly limits of 12 scans per account and 120 for the app. Splitym stores the approved expense and member shares. Review and assignment work lives in the current dialog until you save or close it. [Gemini data terms](https://aistudio.google.com/docs/terms)
 
+When Gemini reports a quota limit, Splitym pauses Split by Bill for everyone using the app and shows when it will return. Daily limits reset at midnight Pacific time. For shorter limits Splitym uses Gemini’s retry delay when provided, with a one-minute fallback. Manual Expense and bills already in review remain available. [Gemini rate limits](https://aistudio.google.com/docs/rate-limits)
+
 ### Run the tests
 
 ```powershell
 python -B -m unittest discover -s tests
-node --test tests/upi_ui.test.cjs
+node --test tests/bill_scan_ui.test.cjs tests/upi_ui.test.cjs
 ```
 
 The receipt tests exercise exact paise allocation, image normalization, validation, and saving and settling a bill. The test suite substitutes a controlled response at the Gemini boundary. For a live smoke test, configure `GEMINI_API_KEY`, scan a redacted multi-item INR receipt, and compare the extracted rows, GST, and calculated payable to the printed receipt before saving.

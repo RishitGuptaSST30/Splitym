@@ -185,7 +185,8 @@ input[type='checkbox'] { accent-color: var(--accent); width: 15px; height: 15px;
 .bill-choice-list { display: grid; gap: 10px; }
 .bill-choice { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; width: 100%; padding: 13px; min-height: 70px; border: 1px solid var(--border); border-radius: 12px; background: white; color: var(--navy); text-align: left; }
 .bill-choice-featured { border-color: var(--sky); background: var(--soft); }
-.bill-choice:hover { border-color: var(--accent); }
+.bill-choice:not(:disabled):hover { border-color: var(--accent); }
+.bill-choice:disabled { opacity: .65; cursor: not-allowed; }
 .bill-choice-icon { width: 40px; height: 40px; display: grid; place-items: center; background: var(--cream); color: var(--accent); border-radius: 10px; }
 .bill-choice strong, .bill-choice small { display: block; }
 .bill-choice small { margin-top: 4px; font-size: 12px; color: var(--muted); white-space: normal; }

@@ -5,10 +5,14 @@ import io
 import json
 import logging
 import os
-from datetime import date
+import re
+from datetime import date, datetime, time, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from math import ceil
 from threading import BoundedSemaphore
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo
 
 from bill_split import BillError, MAX_ITEMS, MAX_PAISE, MAX_QUANTITY, SUMMARY_FIELDS
 
@@ -20,6 +24,48 @@ DEFAULT_MODEL = 'gemini-3.5-flash-lite'
 
 TEXT = {'type': ['string', 'null']}
 INTEGER = {'type': ['integer', 'null']}
+
+
+class ScanQuotaError(BillError):
+    def __init__(self, retry_at):
+        super().__init__('Gemini’s scan limit was reached. Split by Bill will return when it resets.', 429)
+        self.retry_at = retry_at
+
+
+def quota_retry_at(error, current):
+    retry_times = []
+    retry_after = (error.headers or {}).get('Retry-After', '').strip()
+    if re.fullmatch(r'\d{1,6}', retry_after):
+        retry_times.append(current + timedelta(seconds=int(retry_after)))
+    elif retry_after:
+        try:
+            retry_time = parsedate_to_datetime(retry_after)
+            retry_times.append(retry_time.replace(tzinfo=timezone.utc) if retry_time.tzinfo is None else retry_time)
+        except (TypeError, ValueError, OverflowError):
+            pass
+
+    try:
+        details = json.loads(error.read(65_536))['error']['details']
+    except (KeyError, TypeError, ValueError, OSError):
+        details = []
+    for detail in details if isinstance(details, list) else []:
+        if not isinstance(detail, dict):
+            continue
+        if detail.get('@type') == 'type.googleapis.com/google.rpc.RetryInfo':
+            delay = detail.get('retryDelay')
+            if isinstance(delay, str) and re.fullmatch(r'\d{1,6}(\.\d{1,9})?s', delay):
+                retry_times.append(current + timedelta(seconds=float(delay[:-1])))
+        if detail.get('@type') == 'type.googleapis.com/google.rpc.QuotaFailure':
+            violations = detail.get('violations')
+            if isinstance(violations, list) and any(isinstance(item, dict) and
+                    'perday' in str(item.get('quotaId', '')).lower() for item in violations):
+                pacific = ZoneInfo('America/Los_Angeles')
+                tomorrow = current.astimezone(pacific).date() + timedelta(days=1)
+                retry_times.append(datetime.combine(tomorrow, time.min, pacific))
+
+    upper_bound = current + timedelta(days=2)
+    future = [min(retry, upper_bound) for retry in retry_times if retry > current]
+    return ceil(max(future, default=current + timedelta(minutes=1)).timestamp())
 
 
 def schema_object(**properties):
@@ -187,11 +233,13 @@ def scan(image, key):
             result = json.loads(response.read(512_000))
     except HTTPError as error:
         logging.warning('Gemini receipt scanner returned HTTP %s', error.code)
-        error.close()
+        try:
+            if error.code == 429:
+                raise ScanQuotaError(quota_retry_at(error, datetime.now(timezone.utc))) from None
+        finally:
+            error.close()
         if error.code in (401, 403):
             raise BillError('Gemini could not authorize this scan. Check the scanner’s API key and project access.', 502) from None
-        if error.code == 429:
-            raise BillError('Gemini’s scan quota was reached. Try again later or enter the items yourself.', 429) from None
         raise BillError('The bill scanner is temporarily unavailable. Try again or enter the items.', 502) from None
     except (URLError, OSError, ValueError):
         raise BillError('The scanner did not respond. Try again or enter the items.', 502) from None

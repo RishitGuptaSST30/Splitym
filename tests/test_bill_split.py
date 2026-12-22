@@ -6,6 +6,7 @@ import json
 import threading
 import unittest
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -152,13 +153,40 @@ class BillRecognitionTests(unittest.TestCase):
         receipt = bill_scan.parsed_receipt(receipt_output(currency=None, gst_mode=None))
         self.assertIsNone(receipt['currency'])
         self.assertIsNone(receipt['gst_mode'])
-        for status, app_status, message in ((403, 502, 'authorize'), (429, 429, 'quota')):
+        for status, app_status, message in ((403, 502, 'authorize'), (429, 429, 'scan limit')):
             error = HTTPError('https://generativelanguage.googleapis.com/v1/interactions',
                               status, 'Provider error', {}, io.BytesIO(b'Untrusted provider diagnostic'))
             with self.subTest(status=status), patch.object(bill_scan, 'urlopen', side_effect=error):
                 with self.assertLogs(level='WARNING'), self.assertRaisesRegex(BillError, message) as raised:
                     bill_scan.scan(b'fixture', 'test-token')
                 self.assertEqual(raised.exception.status, app_status)
+
+    def test_quota_reset_uses_pacific_midnight_for_daily_limits(self):
+        current = datetime(2026, 3, 8, 10, 30, tzinfo=timezone.utc)
+        details = [
+            {'@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+             'violations': [{'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier'}]},
+            {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '8.25s'},
+        ]
+        response = HTTPError('https://generativelanguage.googleapis.com/v1/interactions', 429, 'Quota',
+                             {'Retry-After': '10'}, io.BytesIO(json.dumps({'error': {'details': details}}).encode()))
+        expected = datetime(2026, 3, 9, 7, tzinfo=timezone.utc)
+        with closing(response):
+            self.assertEqual(bill_scan.quota_retry_at(response, current), expected.timestamp())
+
+    def test_quota_reset_honors_short_retry_hints_and_bad_responses(self):
+        current = datetime(2026, 4, 5, 12, tzinfo=timezone.utc)
+        detail = {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '21.5s'}
+        for headers, body, delay in (
+            ({'Retry-After': '8'}, json.dumps({'error': {'details': [detail]}}).encode(), 22),
+            ({'Retry-After': 'Sun, 05 Apr 2026 12:00:24 GMT'}, b'malformed', 24),
+            ({}, b'malformed', 60),
+        ):
+            with self.subTest(headers=headers, delay=delay):
+                response = HTTPError('https://generativelanguage.googleapis.com/v1/interactions', 429, 'Quota',
+                                     headers, io.BytesIO(body))
+                with closing(response):
+                    self.assertEqual(bill_scan.quota_retry_at(response, current), current.timestamp() + delay)
 
     @unittest.skipUnless(importlib.util.find_spec('PIL'), 'Install Pillow for image tests')
     def test_image_decode_normalization_metadata_and_format_validation(self):
@@ -263,9 +291,39 @@ class BillApiTests:
                 bill_scan, 'scan', return_value={'items': []}) as scan:
             for _ in range(12):
                 self.assertEqual(self.upload(self.alice)[0], 200)
-            self.assertEqual(self.upload(self.alice)[0], 429)
+            status, response = self.upload(self.alice)
+            self.assertEqual(status, 429)
+            self.assertNotIn('bill_scan_retry_at', response)
             self.assertEqual(self.upload(self.bob, active=self.bob_id)[0], 200)
         self.assertEqual(scan.call_count, 13)
+
+    def test_gemini_quota_pauses_scanning_across_groups_and_then_expires(self):
+        current = server.now().replace(microsecond=0)
+        retry_at = int(current.timestamp()) + 120
+        with patch.object(server, 'now', return_value=current) as clock, patch.dict(
+                bill_scan.os.environ, {'GEMINI_API_KEY': 'test-key'}), patch.object(
+                bill_scan, 'prepare_image', return_value=b'normalized'), patch.object(
+                bill_scan, 'scan', side_effect=[bill_scan.ScanQuotaError(retry_at), {'items': []}]) as scan:
+            status, response = self.upload(self.alice)
+            self.assertEqual(status, 429)
+            self.assertEqual(response['bill_scan_retry_at'], retry_at)
+            self.assertEqual(self.eve.request('state')[1]['bill_scan_retry_at'], retry_at)
+            self.assertEqual(self.upload(self.eve, active=self.eve_id), (429, response))
+            with server.database(write=True) as db:
+                server.pause_bill_scans(db, retry_at - 100)
+            self.assertEqual(self.bob.request('state')[1]['bill_scan_retry_at'], retry_at)
+            self.assertEqual(self.post('bills/review', self.payload)[0], 200)
+            status, _ = self.post('expenses', {
+                'amount': 3150, 'reason': 'Manual during quota pause', 'method': 'cash',
+                'occurred_at': current.isoformat(), 'split_mode': 'equal', 'shares': {str(self.alice_id): 0},
+                'request_key': 'bill-quota-manual-expense',
+            })
+            self.assertEqual(status, 200)
+            self.assertEqual(scan.call_count, 1)
+            clock.return_value = current + timedelta(seconds=120)
+            self.assertNotIn('bill_scan_retry_at', self.eve.request('state')[1])
+            self.assertEqual(self.upload(self.eve, active=self.eve_id)[0], 200)
+            self.assertEqual(scan.call_count, 2)
 
     @unittest.skipUnless(importlib.util.find_spec('PIL'), 'Install Pillow for image tests')
     def test_upload_decodes_image_and_validates_provider_response(self):
