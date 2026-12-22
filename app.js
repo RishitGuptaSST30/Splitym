@@ -23,6 +23,7 @@ const icons = {
   swap: '<path d="M3 8h17m-4-4 4 4-4 4M21 16H4m4-4-4 4 4 4"/>',
   link: '<path d="m10 13 4-4m-6 5-2 2a3 3 0 0 0 4 4l4-4a3 3 0 0 0 0-4m2-2 2-2a3 3 0 0 0-4-4l-4 4a3 3 0 0 0 0 4"/>',
 };
+const groupInviteButton = `<button type="button" class="square-btn" data-action="invite" aria-label="Invite members" title="Invite members">${icon('invite')}</button>`;
 
 let state;
 let page = 'overview';
@@ -95,15 +96,26 @@ function navButton(label, key) {
   return `<button type="button" data-page="${key}" ${page === key ? 'aria-current="page"' : ''}>${icon(key)} ${label}</button>`;
 }
 
-function groupMembers(me, title) {
+function groupButtonContent(title) {
+  const count = state.members.length;
+  return `<span class="group-icon">${icon('home')}</span>
+    <span><strong>${title}</strong><small>${count} ${count === 1 ? 'member' : 'members'}</small></span>
+    ${icon('right')}`;
+}
+
+function groupMemberList(me) {
   const members = [me, ...state.members.filter(member => member.id !== state.me)];
+  return `<ul class="group-member-list">${members.map(member => `<li>${avatar(member)}
+    <span>${escape(member.name)}${member.id === state.me ? ' <small>(You)</small>' : ''}</span></li>`).join('')}</ul>`;
+}
+
+function groupMembers(me, title) {
   return `<section class="group-members" id="group-members" popover aria-labelledby="group-members-title" tabindex="-1" autofocus>
     <div class="group-members-head">
       <h2 id="group-members-title">${title} members</h2>
-      <button type="button" class="square-btn" data-action="invite" aria-label="Invite members" title="Invite members">${icon('invite')}</button>
+      ${groupInviteButton}
     </div>
-    <ul class="group-member-list">${members.map(member => `<li>${avatar(member)}
-      <span>${escape(member.name)}${member.id === state.me ? ' <small>(You)</small>' : ''}</span></li>`).join('')}</ul>
+    ${groupMemberList(me)}
   </section>`;
 }
 
@@ -137,9 +149,7 @@ function render(preserveUpi = false) {
         </nav>
         <div class="side-bottom">
           <button class="group-button" type="button" popovertarget="group-members">
-            <span class="group-icon">${icon('home')}</span>
-            <span><strong>${title}</strong><small>${state.members.length} ${state.members.length === 1 ? 'member' : 'members'}</small></span>
-            ${icon('right')}
+            ${groupButtonContent(title)}
           </button>
         </div>
       </aside>
@@ -148,7 +158,6 @@ function render(preserveUpi = false) {
           <div class="group-context">
             <img class="brand-mark mobile-brand" src="/favicon.ico" width="35" height="35" alt="Splitym">
             <span class="group-title">${title}</span>
-            <button class="group-title mobile-group-button" type="button" popovertarget="group-members">${title}</button>
           </div>
           <div class="toolbar">
             <button class="btn primary" type="button" data-action="expense">${icon('plus')} New expense</button>
@@ -406,8 +415,15 @@ function settlementForm(recipient) {
 }
 
 function account() {
-  openDialog(escape(state.group.name), `
-    <p>Signed in as ${escape(lookup(state.me).name)}.</p>
+  const me = lookup(state.me);
+  const title = escape(state.group.name);
+  openDialog(`<span class="account-desktop-title">${title}</span><span class="account-mobile-title">Account</span>`, `
+    <p>Signed in as ${escape(me.name)}.</p>
+    <details class="account-group">
+      <summary class="group-button">${groupButtonContent(title)}</summary>
+      <div class="group-members-head"><h3>Members</h3>${groupInviteButton}</div>
+      ${groupMemberList(me)}
+    </details>
     <div class="account-actions">
       <button type="button" class="btn primary" data-action="invite">Invite hostelmates</button>
       <button type="button" class="btn secondary" data-auth="create">Create a group</button>
