@@ -27,6 +27,7 @@ button, a, input, select { -webkit-tap-highlight-color: transparent; }
 button:focus:not(:focus-visible) { outline: none; }
 h1, h2, h3, p { margin: 0; }
 [hidden] { display: none !important; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .icon { width: 19px; height: 19px; vertical-align: middle; flex: none; }
 .loading { padding: 36px; text-align: center; color: var(--muted); }
 .welcome { min-height: 100dvh; display: grid; place-items: center; padding: 22px; background: radial-gradient(ellipse at 50% 0%, #669BBC55 0%, transparent 65%); }
@@ -106,6 +107,13 @@ h1, h2, h3, p { margin: 0; }
 .panel { min-width: 0; background: white; border: 1px solid var(--border); border-radius: var(--radius); padding: 19px 20px 8px; }
 .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 28px; margin-bottom: 8px; }
 .panel h2 { font-size: 17px; letter-spacing: -.025em; }
+.upi-card { margin-bottom: 18px; padding-block: 14px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 20px; }
+.upi-card h2 { flex: none; }
+#upi-controls { min-width: 0; flex: 1 1 290px; }
+.upi-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.upi-field { flex: 1 1 165px; max-width: 320px; }
+.upi-value { min-width: 0; font-size: 14px; font-weight: 700; overflow-wrap: anywhere; }
+.upi-card .hint, .upi-card .error:not(:empty) { margin-top: 6px; }
 .row { width: 100%; border: 0; background: transparent; color: inherit; text-align: left; border-top: 1px solid #669BBC33; min-height: 60px; display: flex; align-items: center; gap: 11px; padding: 9px 0; }
 .row:first-child { border-top: 0; }
 button.row:hover .row-title { color: var(--accent); }
