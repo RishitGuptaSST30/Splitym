@@ -1,8 +1,10 @@
 import json
 import threading
 import unittest
+from datetime import timedelta
 from http.client import HTTPConnection
 from http.cookies import SimpleCookie
+from unittest.mock import patch
 
 import server
 import test_upi
@@ -56,6 +58,100 @@ class GroupApiTests:
 
     def group_names(self, client):
         return [group['name'] for group in self.state(client)['groups']]
+
+    def test_manual_reminders_use_the_current_group_and_each_debtors_balance(self):
+        charlie, dana = (Client(self.httpd.server_port) for _ in range(2))
+        for client, name in ((self.bob, 'Bob'), (charlie, 'Charlie'), (dana, 'Dana')):
+            self.assertEqual(client.request('join', {
+                'code': self.friends['code'], 'name': name, 'password': f'{name.lower()}-test-pass',
+            })[0], 200)
+        alice = self.state(self.alice)['me']
+        bob = self.state(self.bob)['me']
+        charlie_id = self.state(charlie)['me']
+        old_date = (server.now() - timedelta(days=60)).isoformat()
+        payment = {'method': 'cash', 'occurred_at': old_date}
+        expense = {**payment, 'reason': 'Groceries', 'split_mode': 'custom',
+                   'shares': {str(bob): 1200, str(charlie_id): 800}, 'amount': 2000}
+        status, ticket = self.alice.request('expenses', {**expense, 'request_key': 'reminder-test-expense'})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.alice.request('reminders', {}), (200, {'sent': 0}))
+        self.assertEqual(self.alice.request(f"expenses/{ticket['id']}/approve", {})[0], 200)
+        self.assertEqual(self.state(self.alice)['entries'], [])
+        self.assertEqual(self.state(self.bob)['notifications'], [])
+        self.assertEqual(self.alice.request('reminders', {}), (200, {'sent': 2}))
+        bob_notice, = self.state(self.bob)['notifications']
+        charlie_notice, = self.state(charlie)['notifications']
+        self.assertEqual((bob_notice['sender_id'], bob_notice['amount'], bool(bob_notice['unread'])), (alice, 1200, True))
+        self.assertEqual(charlie_notice['amount'], 800)
+        self.assertEqual(self.state(dana)['notifications'], [])
+        self.assertEqual(self.state(self.alice)['notifications'], [])
+        self.assertEqual(self.bob.request('notifications/read', {'ids': [charlie_notice['id']]}), (200, {}))
+        self.assertTrue(self.state(charlie)['notifications'][0]['unread'])
+
+        status, _ = self.bob.request('settlements', {**payment, 'recipient': alice, 'amount': 200,
+                                                     'request_key': 'reminder-test-repayment'})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.alice.request('reminders', {}), (200, {'sent': 2}))
+        self.assertEqual(self.bob.request('notifications/read', {'ids': [bob_notice['id']]}), (200, {}))
+        replacement, = self.state(self.bob)['notifications']
+        self.assertEqual(replacement['amount'], 1000)
+        self.assertTrue(replacement['unread'])
+
+        self.assertEqual(self.bob.request('create', {'group': 'Trip'})[0], 200)
+        self.assertEqual(self.state(self.bob)['notifications'], [])
+        self.assertEqual(self.bob.request('notifications/read', {'ids': [replacement['id']]}, active_member=bob)[0], 409)
+        self.assertEqual(self.bob.request('groups/switch', {'group_id': self.friends['id']})[0], 200)
+        self.assertTrue(self.state(self.bob)['notifications'][0]['unread'])
+        self.assertEqual(self.bob.request('notifications/read', {'ids': [replacement['id']]}), (200, {}))
+        self.assertFalse(self.state(self.bob)['notifications'][0]['unread'])
+        self.assertEqual(self.alice.request('reminders', {}), (200, {'sent': 2}))
+        self.assertEqual([bool(item['unread']) for item in self.state(self.bob)['notifications']], [True, False])
+
+    def test_activity_ages_out_while_balances_remain_settleable(self):
+        self.assertEqual(self.bob.request('join', {
+            'code': self.friends['code'], 'name': 'Bob', 'password': 'test-pass-456',
+        })[0], 200)
+        alice = self.state(self.alice)['me']
+        bob = self.state(self.bob)['me']
+        clock = patch.object(server, 'now', return_value=server.now().replace(second=0, microsecond=0))
+        current_time = clock.start()
+        self.addCleanup(clock.stop)
+        today = current_time.return_value
+        boundary = today - timedelta(days=45)
+
+        def expense(amount, date, key, *, approve=True):
+            status, ticket = self.alice.request('expenses', {
+                'amount': amount, 'occurred_at': date.isoformat(), 'request_key': key,
+                'reason': 'Groceries', 'method': 'cash', 'split_mode': 'equal', 'shares': {str(bob): 0},
+            })
+            self.assertEqual(status, 200)
+            if approve:
+                self.assertEqual(self.alice.request(f"expenses/{ticket['id']}/approve", {})[0], 200)
+            return ticket['id']
+
+        old = boundary - timedelta(minutes=1)
+        expense(1200, old, 'test-history-old-expense')
+        recent = expense(300, boundary, 'test-history-boundary')
+        draft = expense(500, old, 'test-history-old-draft', approve=False)
+        state = self.state(self.alice)
+        self.assertEqual([entry['id'] for entry in state['entries']], [recent, draft])
+        self.assertEqual(state['balances'][str(bob)], 1500)
+        self.assertNotIn('reminder', state)
+        self.assertEqual(self.alice.request('reminder', {})[0], 404)
+        self.assertEqual([entry['id'] for entry in self.state(self.bob)['entries']], [recent])
+
+        current_time.return_value = today + timedelta(minutes=1)
+        self.assertEqual(self.state(self.bob)['entries'], [])
+        self.assertEqual(self.state(self.bob)['balances'][str(alice)], -1500)
+        status, settlement = self.bob.request('settlements', {
+            'amount': 1500, 'method': 'cash', 'occurred_at': today.isoformat(), 'recipient': alice,
+            'request_key': 'test-history-settlement',
+        })
+        self.assertEqual(status, 200)
+        state = self.state(self.alice)
+        self.assertEqual([entry['id'] for entry in state['entries']], [settlement['id'], draft])
+        self.assertEqual(state['balances'][str(bob)], 0)
+        self.assertEqual(self.state(self.bob)['balances'][str(alice)], 0)
 
     def test_existing_session_survives_schema_upgrade(self):
         before = self.state(self.alice)

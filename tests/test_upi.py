@@ -127,11 +127,14 @@ class PostgresUpiTests(UpiApiTests, unittest.TestCase):
                         with server.database(write=True) as db:
                             if upi_id is None:
                                 db.execute('ALTER TABLE members DROP COLUMN upi_id')
+                                db.execute('ALTER TABLE members ADD COLUMN reminder_seen TEXT')
                             db.execute('INSERT INTO groups (id, name, code) VALUES (?, ?, ?)',
                                        (member_id, 'Imported group', str(member_id)))
                             db.execute('INSERT INTO members (id, group_id, name, username, colour) VALUES (?, ?, ?, ?, ?)',
                                        (member_id, member_id, 'Imported user', 'imported user', 'blue'))
-                            if upi_id is not None:
+                            if upi_id is None:
+                                db.execute('UPDATE members SET reminder_seen = ? WHERE id = ?', ('2026-12', member_id))
+                            else:
                                 db.execute('UPDATE members SET upi_id = ? WHERE id = ?', (upi_id, member_id))
                     with patch.dict(os.environ, {'DATABASE_URL': self.dsn, 'ROOMTAB_DB': str(source)}), redirect_stdout(io.StringIO()):
                         migrate_sqlite_to_postgres.main()

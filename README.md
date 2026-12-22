@@ -51,5 +51,5 @@ Open splitym using your PC’s private IPv4 address and port `8765`. Friends nee
 - **Review ticket** saves a private draft. You can edit it or come back later. **Approve ticket** posts it to the group and updates the affected pairs’ balances.
 - A positive amount means someone owes you. A negative amount means you owe them. Payments made for one another offset automatically.
 - Use **Settle up** next to someone you owe on **Overview** or **People**. Submit a settlement ticket with the amount you repaid, date and time. A ticket can record part or all of your current debt.
-- The reminder appears in the app on the last calendar day of each month in India Standard Time when you have an outstanding balance.
-- The ledger keeps a rolling 37-day history. Expenses and settlements older than 37 days are automatically deleted when the app is used; groups, members and login accounts are retained.
+- Activity shows approved expenses and repayments from the last 45 days. Older entries stay in the ledger and still count toward balances. Your drafts stay available until you approve or discard them.
+- **Send reminders** on the **You’re owed** card sends each person a reminder with their balance. Unread reminders pop up when they open the group. The bell shows that group’s notifications.

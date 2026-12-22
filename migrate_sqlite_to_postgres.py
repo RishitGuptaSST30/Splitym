@@ -7,7 +7,7 @@ import sys
 import psycopg
 
 
-TABLES = ('groups', 'members', 'sessions', 'entries', 'shares')
+TABLES = ('groups', 'members', 'sessions', 'entries', 'shares', 'reminders')
 
 
 def main():
@@ -23,18 +23,22 @@ def main():
         with target.cursor() as cursor:
             cursor.execute('ALTER TABLE members ADD COLUMN IF NOT EXISTS upi_id TEXT')
             for table in TABLES:
+                if table == 'reminders' and not source.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'reminders'"
+                ).fetchone():
+                    continue
                 order = ''
                 if table == 'members' and any(column['name'] == 'account_id' for column in source.execute('PRAGMA table_info(members)')):
                     order = ' ORDER BY account_id IS NOT NULL, id'
                 rows = source.execute(f'SELECT * FROM {table}{order}').fetchall()
                 if not rows:
                     continue
-                columns = rows[0].keys()
+                columns = [column for column in rows[0].keys() if table != 'members' or column != 'reminder_seen']
                 names = ', '.join(columns)
                 placeholders = ', '.join(['%s'] * len(columns))
                 cursor.executemany(
                     f'INSERT INTO {table} ({names}) VALUES ({placeholders}) ON CONFLICT DO NOTHING',
-                    [tuple(row) for row in rows],
+                    [tuple(row[column] for column in columns) for row in rows],
                 )
                 print(f'{table}: copied {len(rows)} row(s)')
             for table in ('groups', 'members', 'entries'):

@@ -8,6 +8,7 @@ const shortDate = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'sho
 const fullDate = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
 const brand = '<div class="brand"><img class="brand-mark" src="/favicon.ico" width="35" height="35" alt="">Splitym</div>';
 const icons = {
+  bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"/>',
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
   overview: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.3"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.3"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.3"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.3"/>',
   activity: '<path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21zM8.5 8h7M8.5 12h7"/>',
@@ -30,7 +31,6 @@ let page = 'overview';
 let activityFilter = 'all';
 let activityPerson = 'all';
 let toastTimer;
-let activeReminder;
 let lastOpener;
 let updating = false;
 let mutationVersion = 0;
@@ -139,6 +139,8 @@ function render(preserveUpi = false) {
   const upiFocus = upiCard?.contains(document.activeElement) ? document.activeElement : null;
   const me = lookup(state.me);
   const title = escape(state.group.name);
+  const unread = (state.notifications ?? []).filter(notification => notification.unread).length;
+  const bellFocused = document.activeElement?.dataset?.action === 'notifications';
   app.innerHTML = `
     <div class="shell">
       <aside class="sidebar">
@@ -156,6 +158,8 @@ function render(preserveUpi = false) {
           </div>
           <div class="toolbar">
             <button class="btn primary" type="button" data-action="expense">${icon('plus')} New expense</button>
+            <button class="square-btn notification-bell" type="button" data-action="notifications" aria-haspopup="dialog"
+              aria-label="${unread ? `Notifications, ${unread} unread` : 'Notifications'}" title="Notifications">${icon('bell')}${unread ? '<span class="notification-dot" aria-hidden="true"></span>' : ''}</button>
             <button class="avatar-button" type="button" data-action="account" aria-label="Account and group settings">${avatar(me)}</button>
           </div>
         </header>
@@ -166,6 +170,7 @@ function render(preserveUpi = false) {
     document.querySelector('#upi-card').replaceWith(upiCard);
     upiFocus?.focus({ preventScroll: true });
   }
+  if (bellFocused) document.querySelector('.notification-bell').focus({ preventScroll: true });
 }
 
 function actionLink(label, target) {
@@ -178,14 +183,14 @@ function upiCopyButton(member) {
     aria-label="${escape(label)}" title="${escape(label)}">${icon('copy')}</button>`;
 }
 
-function balanceRow(member, { allowSettle = false, showUpi = false } = {}) {
+function balanceRow(member, { showUpi = false } = {}) {
   const value = state.balances[member.id];
   const upi = showUpi && member.upi_id ? `<span class="row-meta row-upi"><span>${escape(member.upi_id)}</span>${upiCopyButton(member)}</span>` : '';
   return `<div class="row">
     ${avatar(member)}<div class="row-main"><span class="row-title">${escape(member.name)}</span>
     <div class="row-details">${upi}<span class="row-meta">${value > 0 ? 'Owes you' : value < 0 ? 'You owe' : 'Settled up'}${isActiveMember(member) ? '' : ' · Left group'}</span></div></div>
     <span class="row-value ${value > 0 ? 'positive' : value < 0 ? 'negative' : 'neutral'}">${money(value, true)}</span>
-    ${allowSettle && value < 0 ? `<button type="button" class="btn secondary settle-action" data-settle="${member.id}" aria-label="Settle up with ${escape(member.name)}">Settle up</button>` : ''}
+    ${value < 0 ? `<button type="button" class="btn secondary settle-action" data-settle="${member.id}" aria-label="Settle up with ${escape(member.name)}">Settle up</button>` : ''}
   </div>`;
 }
 
@@ -244,7 +249,12 @@ function dashboard(me) {
       <div class="hero"><span class="hero-label">Net balance</span><strong>${money(net, true)}</strong><p>${net > 0 ? 'You’re owed more than you owe.' : net < 0 ? 'You owe more than you’re owed.' : 'Your credits and debts balance out.'}</p>
         <div class="hero-art" aria-hidden="true"><div class="orbit"></div><div class="orbit second"></div><div class="ticket back"></div><div class="ticket">₹</div><span class="spark">✦</span><span class="spark small">✦</span></div>
       </div>
-      <div class="stat"><span class="stat-icon mint">${icon('down')}</span><span>You’re owed</span><strong class="positive">${money(owed)}</strong></div>
+      <div class="stat">
+        <div class="stat-head"><span class="stat-icon mint">${icon('down')}</span>
+          <button type="button" class="text-btn reminder-button" data-action="send-reminders" ${owed ? '' : 'disabled'}>Send reminders</button>
+        </div>
+        <span>You’re owed</span><strong class="positive">${money(owed)}</strong>
+      </div>
       <div class="stat"><span class="stat-icon rose">${icon('up')}</span><span>You owe</span><strong class="negative">${money(owe)}</strong></div>
     </section>
     <section class="panel upi-card" id="upi-card" aria-labelledby="upi-title">
@@ -253,10 +263,10 @@ function dashboard(me) {
     </section>
     <div class="dashboard-grid">
       <section class="panel"><div class="panel-head"><h2>Recent activity</h2>${actionLink('View activity', 'activity')}</div>
-        <div>${activity.map(entryRow).join('') || empty('No expenses yet', 'Add a ticket after you pay for a shared expense.', '<button type="button" class="text-btn" data-action="expense">Add an expense</button>')}</div>
+        <div>${activity.map(entryRow).join('') || empty('No recent activity', 'Add a ticket after you pay for a shared expense.', '<button type="button" class="text-btn" data-action="expense">Add an expense</button>')}</div>
       </section>
       <section class="panel"><div class="panel-head"><h2>Roommate balances</h2>${actionLink('View people', 'people')}</div>
-        <div>${others.slice(0, 6).map(member => balanceRow(member, { allowSettle: true, showUpi: true })).join('') || empty('It’s just you so far', 'Share your invite code to add your hostelmates.')}</div>
+        <div>${others.slice(0, 6).map(member => balanceRow(member, { showUpi: true })).join('') || empty('It’s just you so far', 'Share your invite code to add your hostelmates.')}</div>
       </section>
     </div>`;
 }
@@ -269,7 +279,7 @@ function activityPage() {
     if (activityFilter === 'mine') return involves(entry, state.me);
     return true;
   });
-  return `<div class="page-heading"><div><h1>Activity</h1><p>Expenses, drafts and repayments for ${escape(state.group.name)}.</p></div></div>
+  return `<div class="page-heading"><div><h1>Activity</h1><p>Expenses and repayments from the last 45 days for ${escape(state.group.name)}.</p></div></div>
     <div class="activity-tools"><div class="tabs" aria-label="Filter activity">${[['all', 'All activity'], ['mine', 'Involving me'], ['draft', 'My drafts']].map(([key, label]) => `<button type="button" data-filter="${key}" aria-pressed="${activityFilter === key}">${label}</button>`).join('')}</div>
       <label class="activity-person">Person <select id="activity-person"><option value="all">Everyone</option>${state.members.map(member => `<option value="${member.id}" ${String(member.id) === activityPerson ? 'selected' : ''}>${displayName(member.id)}</option>`).join('')}</select></label>
     </div>
@@ -282,7 +292,7 @@ function peoplePage() {
   return `<div class="page-heading"><div><h1>People</h1><p>${count} ${count === 1 ? 'person' : 'people'} in ${escape(state.group.name)}.</p></div>
     <button class="btn secondary" data-action="invite" type="button">${icon('link')} Invite</button></div>
     <section class="panel"><div class="panel-head"><h2>Your balances</h2></div><div>
-    ${others.map(member => balanceRow(member, { allowSettle: true })).join('') || empty('Invite your hostelmates', 'Give them your group code so you can split expenses together.')}
+    ${others.map(member => balanceRow(member)).join('') || empty('Invite your hostelmates', 'Give them your group code so you can split expenses together.')}
     </div></section>`;
 }
 
@@ -304,6 +314,30 @@ function closeDialog() {
 dialog.addEventListener('close', () => {
   if (lastOpener?.isConnected) lastOpener.focus({ preventScroll: true });
 });
+
+function showNotifications(unreadOnly = false) {
+  const notifications = (state.notifications ?? []).filter(notification => !unreadOnly || notification.unread);
+  if (unreadOnly && (!notifications.length || dialog.open)) return;
+  const member = state.me;
+  const unreadIds = notifications.filter(notification => notification.unread).map(notification => notification.id);
+  const content = notifications.length ? `
+    <ul class="notification-list">${notifications.map(notification => `
+      <li class="notification-item" ${notification.unread ? 'data-unread' : ''}>
+        <p><strong>${displayName(notification.sender_id)}</strong> sent a payment reminder for <strong>${money(notification.amount)}</strong>.</p>
+        <time datetime="${escape(notification.sent_at)}">${fullDate.format(new Date(notification.sent_at))}</time>
+      </li>`).join('')}</ul>
+    <div class="dialog-actions">
+      <button class="btn secondary" type="button" data-action="close">Got it</button>
+      <button class="btn primary" type="button" data-action="notification-balances">View balances</button>
+    </div>` : '<p>No notifications in this group yet.</p>';
+  openDialog(unreadOnly ? 'Payment reminders' : 'Notifications', content);
+  if (unreadIds.length) {
+    dialog.addEventListener('close', () => {
+      if (state.me === member) api('/notifications/read', { ids: unreadIds })
+        .then(() => refresh()).catch(error => announce(error.message));
+    }, { once: true });
+  }
+}
 
 function methodField(active = 'online') {
   return `<label class="field">Payment method<select name="method"><option value="online" ${active === 'online' ? 'selected' : ''}>Online</option><option value="cash" ${active === 'cash' ? 'selected' : ''}>Cash</option></select></label>`;
@@ -480,41 +514,27 @@ function invite() {
     ${local ? '' : `<button type="button" class="btn primary" data-copy="${escape(url.href)}">Copy invite link</button>`}</div>`);
 }
 
-function showReminder() {
-  const month = state.reminder;
-  if (!month || dialog.open || activeReminder === month) return;
-  const member = state.me;
-  activeReminder = month;
-  const members = state.members.filter(member => member.id !== state.me && state.balances[member.id] !== 0);
-  openDialog(`${escape(month)} hostel dues 🧾`, `
-    <p>Time for a roommate check-in. Repay what you owe and give anyone who owes you a friendly nudge.</p>
-    <div class="detail-list">${members.map(member => balanceRow(member)).join('')}</div>
-    <div class="dialog-actions"><button class="btn secondary" type="button" data-reminder="close">Got it</button>
-    <button class="btn primary" type="button" data-reminder="people">See balances</button></div>`);
-  dialog.addEventListener('close', () => { if (state.me === member) api('/reminder', {}).catch(() => {}); }, { once: true });
-}
-
 function resetGroupView() {
   page = 'overview';
   activityFilter = 'all';
   activityPerson = 'all';
-  activeReminder = null;
 }
 
-async function refresh({ force = false, reminder = true } = {}) {
+async function refresh({ force = false } = {}) {
   const version = mutationVersion;
   const next = await api('/state');
   if (version !== mutationVersion || (!force && updating)) return;
   const changed = JSON.stringify(state) !== JSON.stringify(next);
   const preserveUpi = !force && next.me && next.me === state?.me &&
     next.members.find(member => member.id === next.me)?.upi_id === lookup(state.me).upi_id;
-  if (state && (state.me !== next.me || state.account?.id !== next.account?.id)) {
+  const groupChanged = state && (state.me !== next.me || state.account?.id !== next.account?.id);
+  if (groupChanged) {
     resetGroupView();
     closeDialog();
   }
   state = next;
   if (changed || force) render(preserveUpi);
-  if (reminder && state.me) showReminder();
+  if (groupChanged && next.me) showNotifications(true);
 }
 
 function changePage(target) {
@@ -621,7 +641,7 @@ document.addEventListener('submit', event => {
       history.replaceState(null, '', '/');
       resetGroupView();
       closeDialog();
-      await refresh({ force: true, reminder: data.mode !== 'create' });
+      await refresh({ force: true });
       if (data.mode === 'create') invite();
       return;
     }
@@ -673,6 +693,16 @@ document.addEventListener('click', event => {
   if (data.action === 'expense') expenseForm();
   if (data.action === 'account') account(data.expandGroup !== undefined);
   if (data.action === 'invite') invite();
+  if (data.action === 'notifications') showNotifications();
+  if (data.action === 'notification-balances') {
+    lastOpener = null;
+    closeDialog();
+    changePage('people');
+  }
+  if (data.action === 'send-reminders') mutate(button, async () => {
+    const { sent } = await api('/reminders', {});
+    announce(sent ? `Reminders sent to ${sent} ${sent === 1 ? 'person' : 'people'}.` : 'No one owes you in this group.');
+  });
   if (data.action === 'switch-group' || data.action === 'confirm-leave-group') mutate(button, async () => {
     const groupId = Number(data.group);
     const group = state.groups.find(group => group.id === groupId);
@@ -697,10 +727,6 @@ document.addEventListener('click', event => {
     await refresh({ force: true });
     announce(data.approve ? 'Ticket approved. Balances updated.' : 'Draft discarded');
   });
-  if (data.reminder) {
-    closeDialog();
-    if (data.reminder === 'people') changePage('people');
-  }
   if (data.copy) {
     if (navigator.clipboard) navigator.clipboard.writeText(data.copy).then(() => {
       button.textContent = 'Copied';
@@ -731,10 +757,10 @@ document.addEventListener('change', event => {
 });
 
 async function initialize() {
-  await refresh({ force: true, reminder: false });
+  await refresh({ force: true });
   const joined = new URLSearchParams(location.search).get('join');
   if (joined && joined.toUpperCase() !== state.group?.code) authForm('join', joined);
-  else if (state.me) showReminder();
+  else if (state.me) showNotifications(true);
 }
 
 initialize().catch(error => {
