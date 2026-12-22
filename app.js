@@ -12,6 +12,7 @@ const icons = {
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
   overview: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.3"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.3"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.3"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.3"/>',
   activity: '<path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21zM8.5 8h7M8.5 12h7"/>',
+  camera: '<path d="M5 7h3l1.5-2h5L16 7h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="3.2"/>',
   people: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2M16 5a3 3 0 0 1 0 6m1 3a4 4 0 0 1 4 4v2"/>',
   invite: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2M19 7v6m-3-3h6"/>',
   home: '<path d="m3 10 9-7 9 7v10h-6v-6H9v6H3z"/>',
@@ -34,6 +35,7 @@ let toastTimer;
 let lastOpener;
 let updating = false;
 let mutationVersion = 0;
+let billWizard;
 
 function icon(name) {
   return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
@@ -75,12 +77,12 @@ function requestKey() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-async function api(path, body) {
+async function api(path, body, { signal } = {}) {
   const options = body === undefined ? {} : {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   };
   if (body !== undefined && state?.me) options.headers['X-Splitym-Member'] = String(state.me);
-  const response = await fetch(`/api${path}`, options);
+  const response = await fetch(`/api${path}`, { ...options, signal });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || 'Something went wrong. Try again.');
   return result;
@@ -308,8 +310,16 @@ function openDialog(title, content) {
 }
 
 function closeDialog() {
+  billWizard?.dispose();
+  billWizard = null;
   if (dialog.open) dialog.close();
 }
+
+dialog.addEventListener('cancel', event => {
+  if (!billWizard) return;
+  event.preventDefault();
+  billWizard.requestClose();
+});
 
 dialog.addEventListener('close', () => {
   if (lastOpener?.isConnected) lastOpener.focus({ preventScroll: true });
@@ -341,6 +351,49 @@ function showNotifications(unreadOnly = false) {
 
 function methodField(active = 'online') {
   return `<label class="field">Payment method<select name="method"><option value="online" ${active === 'online' ? 'selected' : ''}>Online</option><option value="cash" ${active === 'cash' ? 'selected' : ''}>Cash</option></select></label>`;
+}
+
+function chooseExpense() {
+  openDialog('New expense', `
+    <div class="bill-choice-list">
+      <button type="button" class="bill-choice bill-choice-featured" data-action="bill-expense" autofocus>
+        <span class="bill-choice-icon">${icon('camera')}</span>
+        <span><strong>Split by Bill</strong><small>Scan or upload a bill and automatically split individual items.</small></span>
+        ${icon('right')}
+      </button>
+      <button type="button" class="bill-choice" data-action="manual-expense">
+        <span class="bill-choice-icon">${icon('plus')}</span>
+        <span><strong>Manual Expense</strong><small>Enter an amount and choose how to split it.</small></span>
+        ${icon('right')}
+      </button>
+    </div>`);
+}
+
+function startBillSplit() {
+  const member = state.me;
+  billWizard = createBillWizard({
+    member,
+    members: () => state.members ?? [],
+    exit: manual => {
+      billWizard.dispose();
+      billWizard = null;
+      if (manual) expenseForm();
+      else closeDialog();
+    },
+    saved: async result => {
+      mutationVersion++;
+      closeDialog();
+      announce('Expense saved. Group balances updated.');
+      try {
+        await refresh({ force: true });
+        const entry = state.me === member && state.entries.find(item => item.id === result.id);
+        if (entry && !dialog.open) entryDetails(entry);
+      } catch {
+        announce('Expense saved. Reload to see the updated ledger.');
+      }
+    },
+  });
+  billWizard.open();
 }
 
 function expenseForm(entry) {
@@ -689,8 +742,13 @@ document.addEventListener('click', event => {
   if (data.edit) expenseForm(state.entries.find(entry => entry.id === Number(data.edit)));
   if (data.settle) settlementForm(Number(data.settle));
   if (data.auth) authForm(data.auth);
-  if (data.action === 'close') closeDialog();
-  if (data.action === 'expense') expenseForm();
+  if (data.action === 'close') {
+    if (billWizard) billWizard.requestClose();
+    else closeDialog();
+  }
+  if (data.action === 'expense') chooseExpense();
+  if (data.action === 'manual-expense') expenseForm();
+  if (data.action === 'bill-expense') startBillSplit();
   if (data.action === 'account') account(data.expandGroup !== undefined);
   if (data.action === 'invite') invite();
   if (data.action === 'notifications') showNotifications();
@@ -768,8 +826,8 @@ initialize().catch(error => {
 });
 
 setInterval(() => {
-  if (state?.account && !document.hidden && !updating) refresh().catch(() => {});
+  if (state?.account && !document.hidden && !updating && !billWizard?.saving) refresh().catch(() => {});
 }, 15_000);
 document.addEventListener('visibilitychange', () => {
-  if (state?.account && !document.hidden && !updating) refresh().catch(() => {});
+  if (state?.account && !document.hidden && !updating && !billWizard?.saving) refresh().catch(() => {});
 });

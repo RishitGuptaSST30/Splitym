@@ -14,6 +14,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
+import bill_scan
+from bill_split import BillError, review_bill, split_bill
+
 try:
     import psycopg
     from psycopg import Error as PostgresError
@@ -40,6 +43,7 @@ ASSETS = {
     '/favicon.ico': ('favicon.ico', 'image/x-icon'),
     '/favicon-32.png': ('favicon-32.png', 'image/png'),
     '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
+    '/bill.js': ('bill.js', 'text/javascript; charset=utf-8'),
     '/styles.css': ('styles.css', 'text/css; charset=utf-8'),
 }
 
@@ -230,6 +234,9 @@ def init_db():
         db.execute('''CREATE UNIQUE INDEX IF NOT EXISTS reminders_unread ON reminders(sender_id, recipient_id)
                       WHERE read_at IS NULL''')
         db.execute('''CREATE INDEX IF NOT EXISTS reminders_inbox ON reminders(recipient_id, sent_at DESC, id DESC)''')
+        db.execute('''CREATE TABLE IF NOT EXISTS bill_scan_usage (
+                      hour BIGINT NOT NULL, account_id INTEGER NOT NULL, scans INTEGER NOT NULL,
+                      PRIMARY KEY(hour, account_id))''')
 
 
 def now():
@@ -589,6 +596,41 @@ def previous_request(db, member, key):
     return db.execute('SELECT id FROM entries WHERE payer = ? AND request_key = ?', (member, key)).fetchone()
 
 
+def active_group_members(db, group):
+    return {str(row['id']): row['id'] for row in db.execute(
+        'SELECT id FROM members WHERE group_id = ? AND left_at IS NULL', (group,))}
+
+
+def reserve_bill_scan(db, account):
+    hour = int(now().timestamp()) // 3600
+    db.execute('DELETE FROM bill_scan_usage WHERE hour < ?', (hour - 1,))
+    for scope, limit in ((0, 120), (account, 12)):
+        accepted = db.execute('''INSERT INTO bill_scan_usage(hour, account_id, scans) VALUES (?, ?, 1)
+            ON CONFLICT(hour, account_id) DO UPDATE SET scans = bill_scan_usage.scans + 1
+            WHERE bill_scan_usage.scans < ? RETURNING scans''', (hour, scope, limit)).fetchone()
+        if not accepted:
+            raise AppError('The hourly bill scan limit has been reached. Try again later or enter the items.', 429)
+
+
+def save_bill_expense(db, viewer, payload):
+    group = viewer['group_id']
+    key = f"bill:{viewer['id']}:{request_id(payload)}"
+    previous = db.execute('SELECT id FROM entries WHERE group_id = ? AND request_key = ?', (group, key)).fetchone()
+    if previous:
+        return {'id': previous['id']}
+    members = active_group_members(db, group)
+    payer = payload.get('payer')
+    if type(payer) is not int or str(payer) not in members:
+        raise AppError('Choose a payer who is still in the group.')
+    bill = review_bill(payload.get('bill'))
+    preview = split_bill(bill, payload.get('assignments'), members)
+    amount, method, timestamp = payment_details({**payload, 'amount': preview['total']})
+    title = field(payload, 'reason', 'an expense title', 100)
+    shares = [(members[person], details['total']) for person, details in preview['members'].items()]
+    return {'id': save_entry(db, group, payer, 'expense', 'approved', amount, title, method, timestamp,
+                             'custom', shares, request_key=key)}
+
+
 def save_expense(db, viewer, payload):
     group, payer = viewer['group_id'], viewer['id']
     entry_id = payload.get('id')
@@ -608,8 +650,7 @@ def save_expense(db, viewer, payload):
     participants = payload.get('shares')
     if mode not in ('equal', 'custom') or not isinstance(participants, dict) or not participants:
         raise AppError('Choose at least one person for this expense.')
-    members = {str(row['id']): row['id'] for row in db.execute(
-        'SELECT id FROM members WHERE group_id = ? AND left_at IS NULL', (group,))}
+    members = active_group_members(db, group)
     if any(member not in members for member in participants):
         raise AppError('Remove anyone who has left the group or is outside it.')
     ordered = sorted((members[member], value) for member, value in participants.items())
@@ -650,7 +691,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Referrer-Policy', 'same-origin')
-        self.send_header('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' blob:; "
+                         "media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         if cookie is not None:
             max_age = SESSION_DAYS * 24 * 3600 if cookie else 0
             secure = '; Secure' if os.environ.get('ROOMTAB_SECURE_COOKIE') == '1' else ''
@@ -676,20 +718,24 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            if self.headers.get_content_type() != 'application/json':
-                raise AppError('Send a JSON request.', 415)
             origin = self.headers.get('Origin')
             if origin and urlparse(origin).netloc != self.headers.get('Host'):
                 raise AppError('Open Splitym directly to make changes.', 403)
+            path = urlparse(self.path).path
             length = int(self.headers.get('Content-Length', '0'))
-            if not 0 < length <= 64_000:
+            if path == '/api/bills/scan':
+                self.respond(200, self.scan_bill(length))
+                return
+            if self.headers.get_content_type() != 'application/json':
+                raise AppError('Send a JSON request.', 415)
+            limit = 512_000 if path in ('/api/bills/review', '/api/bills/preview', '/api/expenses/bill') else 64_000
+            if not 0 < length <= limit:
                 raise AppError('Invalid request size.', 413)
             payload = json.loads(self.rfile.read(length))
             if not isinstance(payload, dict):
                 raise AppError('Invalid request.')
-            path = urlparse(self.path).path
             cookie = None
-            with database(write=True) as db:
+            with database(write=path not in ('/api/bills/review', '/api/bills/preview')) as db:
                 token = self.token()
                 if path in ('/api/create', '/api/join', '/api/login'):
                     cookie = authenticate(db, path.rsplit('/', 1)[1], payload, token)
@@ -705,21 +751,65 @@ class Handler(BaseHTTPRequestHandler):
                     if path in ('/api/groups/switch', '/api/groups/leave'):
                         result = change_membership(db, session, payload.get('group_id'), leave=path.endswith('/leave'))
                     else:
-                        viewer = active_member(db, session)
-                        expected = self.headers.get('X-Splitym-Member')
-                        if not viewer or (expected is not None and expected != str(viewer['id'])):
-                            raise AppError('Your active group changed. Reload and try again.', 409)
+                        viewer = self.request_viewer(db, session, require_group=path in (
+                            '/api/bills/review', '/api/bills/preview', '/api/expenses/bill'))
                         result = self.update(db, viewer, path, payload)
             self.respond(200, result, cookie=cookie)
-        except AppError as error:
+        except (AppError, BillError) as error:
             self.respond(error.status, {'error': str(error)})
+        except TimeoutError:
+            self.respond(408, {'error': 'The upload took too long. Try again with a smaller image.'})
         except (ValueError, UnicodeError):
             self.respond(400, {'error': 'Invalid request.'})
         except (sqlite3.Error, PostgresError) as error:
             self.log_error('Database error: %s', error)
             self.respond(503, {'error': 'The ledger is unavailable. Try again in a moment.'})
 
+    def request_viewer(self, db, session, *, require_group=False):
+        viewer = active_member(db, session)
+        expected = self.headers.get('X-Splitym-Member')
+        if not viewer or ((require_group or expected is not None) and expected != str(viewer['id'])):
+            raise AppError('Your active group changed. Reload and try again.', 409)
+        return viewer
+
+    def scan_bill(self, length):
+        content_type = self.headers.get_content_type()
+        if content_type not in bill_scan.IMAGE_FORMATS:
+            raise AppError('Choose a JPG, PNG or WebP image.', 415)
+        if not 0 < length <= bill_scan.MAX_IMAGE_BYTES:
+            raise AppError('Choose an image under 8 MB.', 413)
+        if not bill_scan.SCAN_SLOTS.acquire(blocking=False):
+            raise AppError('The scanner is busy. Try again in a moment.', 429)
+        try:
+            with database(write=True) as db:
+                session = locked_session(db, self.token())
+                if not session:
+                    raise AppError('Sign in to scan a bill.', 401)
+                self.request_viewer(db, session, require_group=True)
+                key = bill_scan.configured_key()
+                reserve_bill_scan(db, session['account_id'])
+            # No database transaction is held during upload, decoding or vision processing.
+            self.connection.settimeout(20)
+            try:
+                body = self.rfile.read(length)
+            finally:
+                self.connection.settimeout(None)
+            if len(body) != length:
+                raise AppError('The image upload was interrupted. Select the image and try again.')
+            image = bill_scan.prepare_image(body, content_type)
+            return bill_scan.scan(image, key)
+        finally:
+            bill_scan.SCAN_SLOTS.release()
+
     def update(self, db, viewer, path, payload):
+        if path == '/api/bills/review':
+            return review_bill(payload.get('bill'))
+        if path == '/api/bills/preview':
+            return split_bill(review_bill(payload.get('bill')), payload.get('assignments'),
+                              active_group_members(db, viewer['group_id']))
+        if path == '/api/expenses/bill':
+            lock_group(db, viewer['group_id'])
+            return save_bill_expense(db, viewer, payload)
         if path == '/api/upi':
             upi_id = field(payload, 'upi_id', 'your UPI ID', 128)
             if not UPI_ID_PATTERN.fullmatch(upi_id):
