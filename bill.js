@@ -138,7 +138,7 @@ function wizardCapture({ imageUrl, warning, streaming, hasDraft }) {
       <label class="btn secondary bill-upload">${imageUrl ? 'Replace image' : 'Upload image'}<input type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" aria-label="${imageUrl ? 'Replace image' : 'Upload image'}" data-bill-file></label>
       ${imageUrl && !streaming ? '<button class="btn secondary" type="button" data-bill-action="rotate">Rotate photo</button>' : ''}
     </div>
-    <p class="hint">JPG, PNG or WebP. When you scan, the photo is sent to OpenAI to read the receipt.</p>
+    <p class="hint">JPG, PNG or WebP. Splitym sends the photo to Google Gemini to read the receipt. Cover personal details before scanning.</p>
     <p class="error" role="alert" hidden></p>
     <div class="dialog-actions bill-actions">
       <button class="text-btn" type="button" data-bill-action="manual">Manual Expense</button>

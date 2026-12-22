@@ -1,3 +1,4 @@
+import base64
 import copy
 import importlib.util
 import io
@@ -7,6 +8,7 @@ import unittest
 from contextlib import closing
 from http.client import HTTPConnection
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 import bill_scan
 import server
@@ -41,9 +43,14 @@ def receipt_output(**overrides):
         'summary': {**dict.fromkeys(SUMMARY_FIELDS), 'subtotal': 20000, 'cgst': 500, 'sgst': 500, 'payable': 21000},
         **overrides,
     }
-    return {'status': 'completed', 'output': [{'type': 'message', 'content': [
-        {'type': 'output_text', 'text': json.dumps(receipt)}
-    ]}]}
+    text = json.dumps(receipt)
+    midpoint = len(text) // 2
+    return {'status': 'completed', 'steps': [
+        {'type': 'thought', 'summary': [{'type': 'text', 'text': 'Ignored thought summary'}]},
+        {'type': 'model_output', 'content': [
+            {'type': 'text', 'text': text[:midpoint]}, {'type': 'text', 'text': text[midpoint:]},
+        ]},
+    ]}
 
 
 class BillMathTests(unittest.TestCase):
@@ -110,16 +117,20 @@ class BillMathTests(unittest.TestCase):
 
 class BillRecognitionTests(unittest.TestCase):
     def test_provider_request_and_strict_structured_output(self):
-        with patch.dict(bill_scan.os.environ, {'SPLITYM_BILL_MODEL': 'vision-test'}), patch.object(
+        with patch.dict(bill_scan.os.environ, {'SPLITYM_BILL_MODEL': ''}), patch.object(
                 bill_scan, 'urlopen', return_value=io.BytesIO(json.dumps(receipt_output()).encode())) as request:
             receipt = bill_scan.scan(b'example-image', 'test-token')
         sent = request.call_args.args[0]
         payload = json.loads(sent.data)
-        self.assertEqual(sent.get_header('Authorization'), 'Bearer test-token')
-        self.assertEqual(payload['model'], 'vision-test')
+        self.assertEqual(sent.full_url, 'https://generativelanguage.googleapis.com/v1/interactions')
+        self.assertEqual(sent.get_header('X-goog-api-key'), 'test-token')
+        self.assertNotIn('X-goog-api-key', sent.headers)
+        self.assertEqual(payload['model'], 'gemini-3.5-flash-lite')
         self.assertFalse(payload['store'])
-        self.assertTrue(payload['text']['format']['strict'])
-        self.assertTrue(payload['input'][1]['content'][0]['image_url'].startswith('data:image/jpeg;base64,'))
+        self.assertEqual(payload['response_format']['mime_type'], 'application/json')
+        self.assertEqual(payload['response_format']['schema'], bill_scan.RECEIPT_SCHEMA)
+        self.assertEqual(payload['input'][1]['mime_type'], 'image/jpeg')
+        self.assertEqual(base64.b64decode(payload['input'][1]['data']), b'example-image')
         self.assertEqual([row['name'] for row in receipt['items']], ['Naan', 'Dal'])
         self.assertEqual(receipt['items'][0]['quantity'], 2000)
         self.assertIsNone(receipt['items'][1]['quantity'])
@@ -128,6 +139,7 @@ class BillRecognitionTests(unittest.TestCase):
         for response, expected in (
             (receipt_output(readable=False), 422),
             (receipt_output(currency='other'), 422),
+            (receipt_output(currency='USD'), 502),
             (receipt_output(summary={'payable': '21000'}), 502),
             (receipt_output(items=[{'name': 'Tea'}]), 502),
             ({'status': 'incomplete'}, 502),
@@ -135,6 +147,18 @@ class BillRecognitionTests(unittest.TestCase):
             with self.subTest(response=response), self.assertRaises(BillError) as error:
                 bill_scan.parsed_receipt(response)
             self.assertEqual(error.exception.status, expected)
+
+    def test_nullable_choices_and_provider_errors(self):
+        receipt = bill_scan.parsed_receipt(receipt_output(currency=None, gst_mode=None))
+        self.assertIsNone(receipt['currency'])
+        self.assertIsNone(receipt['gst_mode'])
+        for status, app_status, message in ((403, 502, 'authorize'), (429, 429, 'quota')):
+            error = HTTPError('https://generativelanguage.googleapis.com/v1/interactions',
+                              status, 'Provider error', {}, io.BytesIO(b'Untrusted provider diagnostic'))
+            with self.subTest(status=status), patch.object(bill_scan, 'urlopen', side_effect=error):
+                with self.assertLogs(level='WARNING'), self.assertRaisesRegex(BillError, message) as raised:
+                    bill_scan.scan(b'fixture', 'test-token')
+                self.assertEqual(raised.exception.status, app_status)
 
     @unittest.skipUnless(importlib.util.find_spec('PIL'), 'Install Pillow for image tests')
     def test_image_decode_normalization_metadata_and_format_validation(self):
@@ -232,9 +256,9 @@ class BillApiTests:
         self.assertEqual(self.upload(self.alice, active=self.eve_id)[0], 409)
         self.assertEqual(self.upload(self.alice, content_type='image/gif')[0], 415)
         self.assertEqual(self.upload(self.alice, length=bill_scan.MAX_IMAGE_BYTES + 1)[0], 413)
-        with patch.dict(bill_scan.os.environ, {'OPENAI_API_KEY': ''}):
+        with patch.dict(bill_scan.os.environ, {'GEMINI_API_KEY': ''}):
             self.assertEqual(self.upload(self.alice)[0], 503)
-        with patch.dict(bill_scan.os.environ, {'OPENAI_API_KEY': 'test-key'}), patch.object(
+        with patch.dict(bill_scan.os.environ, {'GEMINI_API_KEY': 'test-key'}), patch.object(
                 bill_scan, 'prepare_image', return_value=b'normalized'), patch.object(
                 bill_scan, 'scan', return_value={'items': []}) as scan:
             for _ in range(12):
@@ -249,7 +273,7 @@ class BillApiTests:
 
         image = io.BytesIO()
         Image.new('RGB', (320, 500), 'white').save(image, 'PNG')
-        with patch.dict(bill_scan.os.environ, {'OPENAI_API_KEY': 'test-key'}), patch.object(
+        with patch.dict(bill_scan.os.environ, {'GEMINI_API_KEY': 'test-key'}), patch.object(
                 bill_scan, 'urlopen', return_value=io.BytesIO(json.dumps(receipt_output()).encode())):
             status, receipt = self.upload(self.alice, content_type='image/png', body=image.getvalue())
             self.assertEqual(status, 200)

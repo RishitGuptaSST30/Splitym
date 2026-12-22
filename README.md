@@ -56,14 +56,14 @@ Open splitym using your PC’s private IPv4 address and port `8765`. Friends nee
 
 ## Split by Bill
 
-Install the image decoder with `python -m pip install -r requirements.txt`. Set `OPENAI_API_KEY` in the server's environment, then restart Splitym. The scanner uses `gpt-5-mini` through OpenAI's Responses API. Set `SPLITYM_BILL_MODEL` to select another model that supports image input and Structured Outputs. On Railway, set these variables on the app service. Scans are billed to the OpenAI API project associated with the key. [OpenAI image inputs](https://developers.openai.com/api/docs/guides/images-vision) · [Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs)
+Install the image decoder with `python -m pip install -r requirements.txt`. Create an API key in Google AI Studio and set `GEMINI_API_KEY` in the server's environment, then restart Splitym. The scanner uses `gemini-3.5-flash-lite` through the Gemini Interactions API. Set `SPLITYM_BILL_MODEL` to select another Gemini model with image input and structured output. On Railway, set the key as a sealed variable on the app service. [Google AI Studio API keys](https://aistudio.google.com/apikey) · [Gemini Interactions API](https://aistudio.google.com/docs/interactions-overview)
 
 1. Open **New Expense** and choose **Split by Bill**. Use your camera or upload a JPG, PNG or WebP. The browser camera requires localhost or HTTPS, including when using a phone. A phone visiting the PC's private HTTP address can still upload a photo. [Browser camera requirements](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia)
 2. Check the photo preview and press **Scan Bill**. Review the extracted line prices, quantities, taxes, charges, discounts and payable total. Use **Enter items yourself** to build an itemized split without a scan.
 3. Confirm the items and assign each one to a member, share it equally among selected members, or enter how much of it each person had. Use **Review shares** to check the final amounts.
 4. Choose who paid, check the title and date, and confirm. The expense posts to the group ledger and uses the same per-member shares and settlement flow as a manual expense.
 
-Images are re-encoded to remove metadata, sent to OpenAI for extraction, and kept out of the Splitym ledger. The server allows scan uploads up to 8 MiB, with hourly limits of 12 scans per account and 120 for the app. Splitym stores the approved expense and member shares. Review and assignment work lives in the current dialog until you save or close it.
+Splitym removes image metadata and sends the photo to Gemini with interaction storage disabled. Cover personal details, payment identifiers and private addresses before using the Gemini free tier. The server allows scan uploads up to 8 MiB, with hourly limits of 12 scans per account and 120 for the app. Splitym stores the approved expense and member shares. Review and assignment work lives in the current dialog until you save or close it. [Gemini data terms](https://aistudio.google.com/docs/terms)
 
 ### Run the tests
 
@@ -72,4 +72,4 @@ python -B -m unittest discover -s tests
 node --test tests/upi_ui.test.cjs
 ```
 
-The receipt tests exercise exact paise allocation, image normalization, validation, and saving and settling a bill. The test suite substitutes a controlled response at the vision provider boundary. For a live smoke test, configure `OPENAI_API_KEY`, scan a multi-item INR receipt, and compare the extracted rows and the calculated payable to the printed receipt before saving.
+The receipt tests exercise exact paise allocation, image normalization, validation, and saving and settling a bill. The test suite substitutes a controlled response at the Gemini boundary. For a live smoke test, configure `GEMINI_API_KEY`, scan a redacted multi-item INR receipt, and compare the extracted rows, GST, and calculated payable to the printed receipt before saving.

@@ -1,4 +1,4 @@
-"""Image validation and structured receipt extraction through OpenAI."""
+"""Image validation and structured receipt extraction through Gemini."""
 
 import base64
 import io
@@ -16,6 +16,7 @@ MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_IMAGE_PIXELS = 24_000_000
 IMAGE_FORMATS = {'image/jpeg': 'JPEG', 'image/png': 'PNG', 'image/webp': 'WEBP'}
 SCAN_SLOTS = BoundedSemaphore(4)
+DEFAULT_MODEL = 'gemini-3.5-flash-lite'
 
 TEXT = {'type': ['string', 'null']}
 INTEGER = {'type': ['integer', 'null']}
@@ -26,12 +27,16 @@ def schema_object(**properties):
             'additionalProperties': False}
 
 
+def nullable_choice(*choices):
+    return {'anyOf': [{'type': 'string', 'enum': list(choices)}, {'type': 'null'}]}
+
+
 RECEIPT_SCHEMA = schema_object(
     readable={'type': 'boolean'},
-    currency={'enum': ['INR', 'other', None], 'type': ['string', 'null']},
+    currency=nullable_choice('INR', 'other'),
     merchant=TEXT,
     date=TEXT,
-    gst_mode={'enum': ['added', 'included', None], 'type': ['string', 'null']},
+    gst_mode=nullable_choice('added', 'included'),
     items={'type': 'array', 'items': schema_object(
         name=TEXT, quantity=INTEGER, unit_price=INTEGER, listed_amount=INTEGER,
         base_amount=INTEGER, tax=INTEGER, final_amount=INTEGER,
@@ -62,7 +67,7 @@ invent rows, or add summary charges as items. Keep names under 160 characters.""
 
 
 def configured_key():
-    key = os.environ.get('OPENAI_API_KEY', '').strip()
+    key = os.environ.get('GEMINI_API_KEY', '').strip()
     if not key:
         raise BillError('Bill scanning is unavailable. You can enter the bill items yourself or add a manual expense.', 503)
     return key
@@ -103,7 +108,11 @@ def prepare_image(body, content_type):
 
 
 def valid_shape(value, schema):
+    if 'anyOf' in schema:
+        return any(valid_shape(value, branch) for branch in schema['anyOf'])
     kind = schema['type']
+    if kind == 'null':
+        return value is None
     if value is None:
         return isinstance(kind, list) and 'null' in kind
     if 'enum' in schema and value not in schema['enum']:
@@ -124,10 +133,9 @@ def parsed_receipt(response):
     try:
         if response['status'] != 'completed':
             raise ValueError
-        content = [part for output in response['output'] if output['type'] == 'message' for part in output['content']]
-        if len(content) != 1 or content[0]['type'] != 'output_text':
-            raise ValueError
-        receipt = json.loads(content[0]['text'])
+        text = ''.join(part['text'] for step in response['steps'] if step['type'] == 'model_output'
+                       for part in step['content'] if part['type'] == 'text')
+        receipt = json.loads(text)
         if not valid_shape(receipt, RECEIPT_SCHEMA):
             raise ValueError
     except (KeyError, TypeError, ValueError):
@@ -159,24 +167,31 @@ def parsed_receipt(response):
 
 
 def scan(image, key):
-    image_url = 'data:image/jpeg;base64,' + base64.b64encode(image).decode('ascii')
     body = {
-        'model': os.environ.get('SPLITYM_BILL_MODEL') or 'gpt-5-mini',
+        'model': os.environ.get('SPLITYM_BILL_MODEL', '').strip() or DEFAULT_MODEL,
         'store': False,
-        'max_output_tokens': 14_000,
+        'generation_config': {'max_output_tokens': 14_000},
+        'system_instruction': INSTRUCTIONS,
         'input': [
-            {'role': 'developer', 'content': INSTRUCTIONS},
-            {'role': 'user', 'content': [{'type': 'input_image', 'image_url': image_url, 'detail': 'high'}]},
+            {'type': 'text', 'text': 'Extract the itemized bill from this receipt image.'},
+            {'type': 'image', 'mime_type': 'image/jpeg', 'data': base64.b64encode(image).decode('ascii')},
         ],
-        'text': {'format': {'type': 'json_schema', 'name': 'receipt', 'strict': True, 'schema': RECEIPT_SCHEMA}},
+        'response_format': {'type': 'text', 'mime_type': 'application/json', 'schema': RECEIPT_SCHEMA},
     }
-    request = Request('https://api.openai.com/v1/responses', data=json.dumps(body).encode('utf-8'),
-                      headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'})
+    request = Request('https://generativelanguage.googleapis.com/v1/interactions',
+                      data=json.dumps(body).encode('utf-8'),
+                      headers={'Content-Type': 'application/json'})
+    request.add_unredirected_header('X-goog-api-key', key)
     try:
         with urlopen(request, timeout=55) as response:
             result = json.loads(response.read(512_000))
     except HTTPError as error:
-        logging.warning('Receipt provider returned HTTP %s', error.code)
+        logging.warning('Gemini receipt scanner returned HTTP %s', error.code)
+        error.close()
+        if error.code in (401, 403):
+            raise BillError('Gemini could not authorize this scan. Check the scanner’s API key and project access.', 502) from None
+        if error.code == 429:
+            raise BillError('Gemini’s scan quota was reached. Try again later or enter the items yourself.', 429) from None
         raise BillError('The bill scanner is temporarily unavailable. Try again or enter the items.', 502) from None
     except (URLError, OSError, ValueError):
         raise BillError('The scanner did not respond. Try again or enter the items.', 502) from None
