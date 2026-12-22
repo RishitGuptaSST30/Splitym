@@ -21,6 +21,7 @@ def main():
     target = psycopg.connect(database_url)
     try:
         with target.cursor() as cursor:
+            cursor.execute('ALTER TABLE members ADD COLUMN IF NOT EXISTS upi_id TEXT')
             for table in TABLES:
                 rows = source.execute(f'SELECT * FROM {table}').fetchall()
                 if not rows:
