@@ -23,7 +23,10 @@ def main():
         with target.cursor() as cursor:
             cursor.execute('ALTER TABLE members ADD COLUMN IF NOT EXISTS upi_id TEXT')
             for table in TABLES:
-                rows = source.execute(f'SELECT * FROM {table}').fetchall()
+                order = ''
+                if table == 'members' and any(column['name'] == 'account_id' for column in source.execute('PRAGMA table_info(members)')):
+                    order = ' ORDER BY account_id IS NOT NULL, id'
+                rows = source.execute(f'SELECT * FROM {table}{order}').fetchall()
                 if not rows:
                     continue
                 columns = rows[0].keys()

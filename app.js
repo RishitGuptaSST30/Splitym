@@ -79,6 +79,7 @@ async function api(path, body) {
   const options = body === undefined ? {} : {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   };
+  if (body !== undefined && state?.me) options.headers['X-Splitym-Member'] = String(state.me);
   const response = await fetch(`/api${path}`, options);
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || 'Something went wrong. Try again.');
@@ -96,17 +97,24 @@ function navButton(label, key) {
   return `<button type="button" data-page="${key}" ${page === key ? 'aria-current="page"' : ''}>${icon(key)} ${label}</button>`;
 }
 
-function groupButtonContent(title) {
-  const count = state.members.length;
+function isActiveMember(member) {
+  return member.active ?? true;
+}
+
+function groupButtonContent(title, count, active = false) {
   return `<span class="group-icon">${icon('home')}</span>
-    <span><strong>${title}</strong><small>${count} ${count === 1 ? 'member' : 'members'}</small></span>
+    <span><strong>${title}</strong><small>${count} ${count === 1 ? 'member' : 'members'}${active ? ' · Active' : ''}</small></span>
     ${icon('right')}`;
 }
 
 function groupMemberList(me) {
-  const members = [me, ...state.members.filter(member => member.id !== state.me)];
+  const members = [me, ...state.members.filter(member => member.id !== state.me && isActiveMember(member))];
   return `<ul class="group-member-list">${members.map(member => `<li>${avatar(member)}
     <span>${escape(member.name)}${member.id === state.me ? ' <small>(You)</small>' : ''}</span></li>`).join('')}</ul>`;
+}
+
+function leaveGroupButton(groupId) {
+  return `<div class="group-members-footer"><button type="button" class="text-btn" data-action="leave-group" data-group="${groupId}">Delete / leave group</button></div>`;
 }
 
 function groupMembers(me, title) {
@@ -116,20 +124,23 @@ function groupMembers(me, title) {
       ${groupInviteButton}
     </div>
     ${groupMemberList(me)}
+    ${leaveGroupButton(state.group.id)}
   </section>`;
 }
 
 function render(preserveUpi = false) {
   if (!state?.me) {
+    const signedIn = state?.account;
     app.innerHTML = `<main class="welcome">
       <section class="welcome-card" aria-labelledby="welcome-title">
         ${brand}
-        <h1 id="welcome-title">Split expenses with your hostelmates</h1>
-        <p>Start a group for your hostel or use an invite code from a friend.</p>
+        <h1 id="welcome-title">${signedIn ? 'Your groups' : 'Split expenses with your hostelmates'}</h1>
+        <p>${signedIn ? `You’re signed in as ${escape(signedIn.name)}. Create a group or join one with an invite code.` : 'Start a group for your hostel or use an invite code from a friend.'}</p>
         <div class="account-actions">
           <button type="button" class="btn primary" data-auth="create">${icon('plus')} Create a group</button>
           <button type="button" class="btn secondary" data-auth="join">${icon('link')} Join with a code</button>
-          <button type="button" class="btn secondary" data-auth="login">Sign in</button>
+          <button type="button" class="btn secondary" data-auth="login">${signedIn ? 'Sign in to an existing group' : 'Sign in'}</button>
+          ${signedIn ? '<button type="button" class="btn secondary" data-action="logout">Sign out</button>' : ''}
         </div>
       </section>
     </main>`;
@@ -149,7 +160,7 @@ function render(preserveUpi = false) {
         </nav>
         <div class="side-bottom">
           <button class="group-button" type="button" popovertarget="group-members">
-            ${groupButtonContent(title)}
+            ${groupButtonContent(title, state.members.filter(isActiveMember).length)}
           </button>
         </div>
       </aside>
@@ -189,7 +200,7 @@ function balanceRow(member, { allowSettle = false, showUpi = false } = {}) {
   const upi = showUpi && member.upi_id ? `<span class="row-meta row-upi"><span>${escape(member.upi_id)}</span>${upiCopyButton(member)}</span>` : '';
   return `<div class="row">
     ${avatar(member)}<div class="row-main"><span class="row-title">${escape(member.name)}</span>
-    <div class="row-details">${upi}<span class="row-meta">${value > 0 ? 'Owes you' : value < 0 ? 'You owe' : 'Settled up'}</span></div></div>
+    <div class="row-details">${upi}<span class="row-meta">${value > 0 ? 'Owes you' : value < 0 ? 'You owe' : 'Settled up'}${isActiveMember(member) ? '' : ' · Left group'}</span></div></div>
     <span class="row-value ${value > 0 ? 'positive' : value < 0 ? 'negative' : 'neutral'}">${money(value, true)}</span>
     ${allowSettle && value < 0 ? `<button type="button" class="btn secondary settle-action" data-settle="${member.id}" aria-label="Settle up with ${escape(member.name)}">Settle up</button>` : ''}
   </div>`;
@@ -240,7 +251,7 @@ function dashboard(me) {
   const owed = values.filter(value => value > 0).reduce((sum, value) => sum + value, 0);
   const owe = -values.filter(value => value < 0).reduce((sum, value) => sum + value, 0);
   const net = owed - owe;
-  const others = state.members.filter(member => member.id !== state.me);
+  const others = state.members.filter(member => member.id !== state.me && (isActiveMember(member) || state.balances[member.id]));
   const activity = state.entries.slice(0, 5);
   return `<div class="page-heading">
       <div><h1>Overview</h1><p>Here’s where you stand with your hostelmates, ${escape(me.name.split(/\s+/u)[0])}.</p></div>
@@ -283,8 +294,9 @@ function activityPage() {
 }
 
 function peoplePage() {
-  const others = state.members.filter(member => member.id !== state.me);
-  return `<div class="page-heading"><div><h1>People</h1><p>${state.members.length} ${state.members.length === 1 ? 'person' : 'people'} in ${escape(state.group.name)}.</p></div>
+  const count = state.members.filter(isActiveMember).length;
+  const others = state.members.filter(member => member.id !== state.me && (isActiveMember(member) || state.balances[member.id]));
+  return `<div class="page-heading"><div><h1>People</h1><p>${count} ${count === 1 ? 'person' : 'people'} in ${escape(state.group.name)}.</p></div>
     <button class="btn secondary" data-action="invite" type="button">${icon('link')} Invite</button></div>
     <section class="panel"><div class="panel-head"><h2>Your balances</h2></div><div>
     ${others.map(member => balanceRow(member, { allowSettle: true })).join('') || empty('Invite your hostelmates', 'Give them your group code so you can split expenses together.')}
@@ -330,8 +342,8 @@ function expenseForm(entry) {
         <label class="field">Split<select name="split_mode"><option value="equal">Equal split</option><option value="custom" ${entry?.split_mode === 'custom' ? 'selected' : ''}>Custom amounts</option></select></label>
       </div>
       <fieldset><legend>Paid for</legend>
-        <div class="member-select">${state.members.map(member => `<div class="member-option">
-          <label><input type="checkbox" name="person" value="${member.id}" ${shares.has(member.id) ? 'checked' : ''}>${displayName(member.id)}</label>
+        <div class="member-select">${state.members.filter(member => isActiveMember(member) || shares.has(member.id)).map(member => `<div class="member-option">
+          <label><input type="checkbox" name="person" value="${member.id}" ${shares.has(member.id) ? 'checked' : ''}>${displayName(member.id)}${isActiveMember(member) ? '' : ' (Left group)'}</label>
           <input class="share-input" name="share-${member.id}" inputmode="decimal" maxlength="12" aria-label="Share for ${escape(member.name)}" placeholder="₹" value="${entry?.split_mode === 'custom' && shares.has(member.id) ? shares.get(member.id) / 100 : ''}" hidden>
         </div>`).join('')}</div>
       </fieldset>
@@ -414,18 +426,26 @@ function settlementForm(recipient) {
     </form>`);
 }
 
-function account() {
+function account(expanded = false) {
   const me = lookup(state.me);
-  const title = escape(state.group.name);
-  openDialog(`<span class="account-desktop-title">${title}</span><span class="account-mobile-title">Account</span>`, `
-    <p>Signed in as ${escape(me.name)}.</p>
-    <details class="account-group">
-      <summary class="group-button">${groupButtonContent(title)}</summary>
-      <div class="group-members-head"><h3>Members</h3>${groupInviteButton}</div>
-      ${groupMemberList(me)}
-    </details>
+  const groups = state.groups ?? [];
+  const profile = state.account ?? me;
+  openDialog('Account', `
+    <p>Signed in as ${escape(profile.name)}.</p>
+    ${groups.length ? `<ul class="account-groups" aria-label="Your groups">${groups.map(group => {
+      const title = escape(group.name);
+      if (group.id !== state.group?.id) {
+        return `<li><button type="button" class="group-button" data-action="switch-group" data-group="${group.id}">${groupButtonContent(title, group.member_count)}</button></li>`;
+      }
+      return `<li><details class="account-group" ${expanded ? 'open' : ''}>
+        <summary class="group-button">${groupButtonContent(title, group.member_count, true)}</summary>
+        <div class="group-members-head"><h3>Members</h3>${groupInviteButton}</div>
+        ${groupMemberList(me)}
+        ${leaveGroupButton(group.id)}
+      </details></li>`;
+    }).join('')}</ul>` : ''}
     <div class="account-actions">
-      <button type="button" class="btn primary" data-action="invite">Invite hostelmates</button>
+      ${me ? '<button type="button" class="btn primary" data-action="invite">Invite hostelmates</button>' : ''}
       <button type="button" class="btn secondary" data-auth="create">Create a group</button>
       <button type="button" class="btn secondary" data-auth="join">Join with a code</button>
       <button type="button" class="btn secondary" data-auth="login">Sign in to a group</button>
@@ -435,17 +455,33 @@ function account() {
 
 function authForm(mode, code = '') {
   const labels = { create: 'Create a group', join: 'Join a group', login: 'Sign in' };
+  const signedIn = state?.account;
+  const useProfile = signedIn && mode !== 'login';
   openDialog(labels[mode], `
     ${mode === 'create' ? '<p>You’ll get a code to share with your hostelmates.</p>' : ''}
     <form class="form-stack" data-form="auth" data-mode="${mode}">
       ${mode === 'create' ? '<label class="field">Group name<input name="group" maxlength="45" required autofocus></label>' :
         `<label class="field">Group code<input name="code" maxlength="10" value="${escape(code)}" autocapitalize="characters" required autofocus></label>`}
-      <label class="field">Your name<input name="name" maxlength="35" required autocomplete="username"></label>
-      <label class="field">Password<input type="password" name="password" minlength="8" maxlength="128" required autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}"></label>
-      <p class="hint">${mode === 'login' ? 'Use the name and password you registered with.' : 'Use at least 8 characters. Keep your name, password, and group code for signing back in.'}</p>
+      ${useProfile && mode === 'create' ? '' : `<label class="field">${useProfile ? 'Your name in this group' : 'Your name'}<input name="name" maxlength="35" value="${useProfile ? escape(signedIn.name) : ''}" required autocomplete="username"></label>`}
+      ${useProfile ? '' : `<label class="field">Password<input type="password" name="password" minlength="8" maxlength="128" required autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}"></label>
+      <p class="hint">${mode === 'login' ? 'Use the name and password you registered with.' : 'Use at least 8 characters. Keep your name, password, and group code for signing back in.'}</p>`}
+      ${signedIn && mode === 'login' ? '<p class="hint">Signing in links that account’s groups to this profile so you can switch between them.</p>' : ''}
       <div class="error" role="alert" hidden></div>
-      <div class="dialog-actions"><button type="button" class="btn secondary" data-action="${state?.me ? 'account' : 'close'}">Back</button><button type="submit" class="btn primary">${labels[mode]}</button></div>
+      <div class="dialog-actions"><button type="button" class="btn secondary" data-action="${signedIn && state.me ? 'account' : 'close'}">Back</button><button type="submit" class="btn primary">${labels[mode]}</button></div>
     </form>`);
+}
+
+function confirmLeaveGroup(groupId, fromAccount) {
+  const group = state.groups.find(group => group.id === groupId);
+  if (!group) return;
+  openDialog(`Leave ${escape(group.name)}?`, `
+    <p>This removes the group from your account. Other members keep the shared ledger and any recorded balances.</p>
+    <p>${state.groups.length === 1 ? 'This is your last group. You’ll stay signed in and can create or join another group.' : 'You can rejoin later with a group invite code.'}</p>
+    <div class="error" role="alert" hidden></div>
+    <div class="dialog-actions">
+      <button type="button" class="btn secondary" ${fromAccount ? 'data-action="account" data-expand-group' : 'data-action="close"'}>Cancel</button>
+      <button type="button" class="btn primary" data-action="confirm-leave-group" data-group="${groupId}">Leave group</button>
+    </div>`);
 }
 
 function invite() {
@@ -464,6 +500,7 @@ function invite() {
 function showReminder() {
   const month = state.reminder;
   if (!month || dialog.open || activeReminder === month) return;
+  const member = state.me;
   activeReminder = month;
   const members = state.members.filter(member => member.id !== state.me && state.balances[member.id] !== 0);
   openDialog(`${escape(month)} hostel dues 🧾`, `
@@ -471,7 +508,14 @@ function showReminder() {
     <div class="detail-list">${members.map(member => balanceRow(member)).join('')}</div>
     <div class="dialog-actions"><button class="btn secondary" type="button" data-reminder="close">Got it</button>
     <button class="btn primary" type="button" data-reminder="people">See balances</button></div>`);
-  dialog.addEventListener('close', () => { api('/reminder', {}).catch(() => {}); }, { once: true });
+  dialog.addEventListener('close', () => { if (state.me === member) api('/reminder', {}).catch(() => {}); }, { once: true });
+}
+
+function resetGroupView() {
+  page = 'overview';
+  activityFilter = 'all';
+  activityPerson = 'all';
+  activeReminder = null;
 }
 
 async function refresh({ force = false, reminder = true } = {}) {
@@ -481,7 +525,10 @@ async function refresh({ force = false, reminder = true } = {}) {
   const changed = JSON.stringify(state) !== JSON.stringify(next);
   const preserveUpi = !force && next.me && next.me === state?.me &&
     next.members.find(member => member.id === next.me)?.upi_id === lookup(state.me).upi_id;
-  if (!next.me && state?.me) closeDialog();
+  if (state && (state.me !== next.me || state.account?.id !== next.account?.id)) {
+    resetGroupView();
+    closeDialog();
+  }
   state = next;
   if (changed || force) render(preserveUpi);
   if (reminder && state.me) showReminder();
@@ -589,10 +636,7 @@ document.addEventListener('submit', event => {
     if (data.form === 'auth') {
       await api(`/${data.mode}`, Object.fromEntries(fields));
       history.replaceState(null, '', '/');
-      page = 'overview';
-      activityFilter = 'all';
-      activityPerson = 'all';
-      activeReminder = null;
+      resetGroupView();
       closeDialog();
       await refresh({ force: true, reminder: data.mode !== 'create' });
       if (data.mode === 'create') invite();
@@ -644,17 +688,29 @@ document.addEventListener('click', event => {
   if (data.auth) authForm(data.auth);
   if (data.action === 'close') closeDialog();
   if (data.action === 'expense') expenseForm();
-  if (data.action === 'account') account();
+  if (data.action === 'account') account(data.expandGroup !== undefined);
   if (data.action === 'invite') {
     button.closest('#group-members')?.hidePopover();
     invite();
   }
+  if (data.action === 'switch-group' || data.action === 'confirm-leave-group') mutate(button, async () => {
+    const groupId = Number(data.group);
+    const group = state.groups.find(group => group.id === groupId);
+    const switching = data.action === 'switch-group';
+    await api(switching ? '/groups/switch' : '/groups/leave', { group_id: groupId });
+    closeDialog();
+    await refresh({ force: true });
+    if (!dialog.open) document.querySelector('.avatar-button, .welcome [data-auth="create"]')?.focus({ preventScroll: true });
+    announce(switching ? `Switched to ${group.name}` : `Left ${group.name}`);
+  });
+  if (data.action === 'leave-group') {
+    button.closest('#group-members')?.hidePopover();
+    confirmLeaveGroup(Number(data.group), dialog.open);
+  }
   if (data.action === 'logout') mutate(button, async () => {
     await api('/logout', {});
     closeDialog();
-    page = 'overview';
-    activityFilter = 'all';
-    activityPerson = 'all';
+    resetGroupView();
     await initialize();
     announce('Signed out');
   });
@@ -709,8 +765,8 @@ initialize().catch(error => {
 });
 
 setInterval(() => {
-  if (state?.me && !document.hidden && !updating) refresh().catch(() => {});
+  if (state?.account && !document.hidden && !updating) refresh().catch(() => {});
 }, 15_000);
 document.addEventListener('visibilitychange', () => {
-  if (state?.me && !document.hidden && !updating) refresh().catch(() => {});
+  if (state?.account && !document.hidden && !updating) refresh().catch(() => {});
 });

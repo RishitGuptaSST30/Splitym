@@ -209,6 +209,17 @@ def init_db():
             db.execute(f'DELETE FROM members WHERE group_id IN ({demo_groups})')
             db.execute('DELETE FROM groups WHERE demo = 1')
             db.execute('ALTER TABLE groups DROP COLUMN demo')
+        for table, column, definition in (
+            ('members', 'account_id', 'INTEGER REFERENCES members(id)'),
+            ('members', 'left_at', 'TEXT'),
+            ('sessions', 'active_member_id', 'INTEGER REFERENCES members(id)'),
+        ):
+            if DATABASE_URL:
+                db.execute(f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {definition}')
+            elif all(row['name'] != column for row in db.execute(f'PRAGMA table_info({table})')):
+                db.execute(f'ALTER TABLE {table} ADD COLUMN {column} {definition}')
+        db.execute('CREATE INDEX IF NOT EXISTS members_account ON members(account_id)')
+        db.execute('CREATE UNIQUE INDEX IF NOT EXISTS members_account_group ON members(group_id, COALESCE(account_id, id))')
 
 
 def purge_old_entries(db):
@@ -253,26 +264,92 @@ def insert_id(db, query, params):
     return db.execute(query, params).lastrowid
 
 
-def add_member(db, group, name, password):
+def add_member(db, group, name, password, account_id=None):
     username = name.casefold()
     if db.execute('SELECT 1 FROM members WHERE group_id = ? AND username = ?', (group, username)).fetchone():
         raise AppError('That name is already taken in this group. Sign in or choose a different name.', 409)
     count = db.execute('SELECT count(*) FROM members WHERE group_id = ?', (group,)).fetchone()[0]
-    return insert_id(db, '''INSERT INTO members(group_id, name, username, password, colour)
-                            VALUES (?, ?, ?, ?, ?)''',
-                     (group, name, username, password, COLOURS[count % len(COLOURS)]))
+    return insert_id(db, '''INSERT INTO members(group_id, name, username, password, colour, account_id)
+                            VALUES (?, ?, ?, ?, ?, ?)''',
+                     (group, name, username, password, COLOURS[count % len(COLOURS)], account_id))
 
 
 def new_session(db, member, old_token):
     token = secrets.token_urlsafe(32)
     db.execute('DELETE FROM sessions WHERE expires <= ? OR token = ?', (now().isoformat(), old_token))
-    db.execute('INSERT INTO sessions VALUES (?, ?, ?)', (token, member, (now() + timedelta(days=SESSION_DAYS)).isoformat()))
+    db.execute('INSERT INTO sessions(token, member_id, expires) VALUES (?, ?, ?)',
+               (token, member, (now() + timedelta(days=SESSION_DAYS)).isoformat()))
     return token
 
 
-def member_for(db, token):
-    return db.execute('''SELECT members.* FROM sessions JOIN members ON members.id = sessions.member_id
+def session_for(db, token):
+    return db.execute('''SELECT sessions.token, COALESCE(members.account_id, members.id) AS account_id,
+                                COALESCE(sessions.active_member_id, sessions.member_id) AS active_member_id
+                         FROM sessions JOIN members ON members.id = sessions.member_id
                          WHERE token = ? AND expires > ?''', (token, now().isoformat())).fetchone()
+
+
+def lock_accounts(db, *ids):
+    # Serialize membership and selection changes across sessions of the same profile.
+    if DATABASE_URL:
+        for account_id in sorted(set(ids)):
+            db.execute('SELECT id FROM members WHERE id = ? FOR UPDATE', (account_id,))
+
+
+def locked_session(db, token):
+    session = session_for(db, token)
+    if session and DATABASE_URL:
+        lock_accounts(db, session['account_id'])
+        session = session_for(db, token)
+    return session
+
+
+def account_groups(db, account_id):
+    return db.execute('''SELECT groups.id, groups.name, members.id AS member_id,
+                                (SELECT count(*) FROM members AS roster
+                                 WHERE roster.group_id = groups.id AND roster.left_at IS NULL) AS member_count
+                         FROM members JOIN groups ON groups.id = members.group_id
+                         WHERE (members.id = ? OR members.account_id = ?) AND members.left_at IS NULL
+                         ORDER BY members.id''', (account_id, account_id)).fetchall()
+
+
+def active_member(db, session, groups=None):
+    if groups is None:
+        groups = account_groups(db, session['account_id'])
+    if not groups:
+        return None
+    selected = next((group for group in groups if group['member_id'] == session['active_member_id']), groups[0])
+    return db.execute('SELECT * FROM members WHERE id = ?', (selected['member_id'],)).fetchone()
+
+
+def select_member(db, token, member_id):
+    db.execute('UPDATE sessions SET active_member_id = ? WHERE token = ?', (member_id, token))
+
+
+def lock_group(db, group_id):
+    if DATABASE_URL:
+        db.execute('SELECT id FROM groups WHERE id = ? FOR UPDATE', (group_id,))
+
+
+def change_membership(db, session, group_id, *, leave=False):
+    if type(group_id) is not int or not 0 < group_id <= 2_147_483_647:
+        raise AppError('Choose a group from your account.')
+    account_id = session['account_id']
+    member = db.execute('''SELECT id, left_at FROM members WHERE group_id = ? AND (id = ? OR account_id = ?)''',
+                        (group_id, account_id, account_id)).fetchone()
+    if not member or (member['left_at'] and not leave):
+        raise AppError('This group is unavailable in your account.', 404)
+    if leave:
+        if not member['left_at']:
+            lock_group(db, group_id)
+            db.execute('UPDATE members SET left_at = ? WHERE id = ?', (now().isoformat(), member['id']))
+            remaining = account_groups(db, account_id)
+            fallback = remaining[0]['member_id'] if remaining else None
+            db.execute('''UPDATE sessions SET active_member_id = ?
+                          WHERE COALESCE(active_member_id, member_id) = ?''', (fallback, member['id']))
+    else:
+        select_member(db, session['token'], member['id'])
+    return {}
 
 
 def save_entry(db, group, payer, kind, status, amount, reason, method, occurred_at,
@@ -290,30 +367,109 @@ def save_entry(db, group, payer, kind, status, amount, reason, method, occurred_
     return entry_id
 
 
-def authenticate(db, action, payload, token):
-    name = field(payload, 'name', 'your name', 35)
+def input_password(payload):
     password = payload.get('password')
     if not isinstance(password, str) or not 8 <= len(password) <= 128:
         raise AppError('Enter a password between 8 and 128 characters.')
+    return password
+
+
+def check_password(member, password):
+    stored = member['password'] if member else None
+    salt = stored.split(':', 1)[0] if stored else '0' * 32
+    supplied = password_hash(password, salt)
+    if not stored or not hmac.compare_digest(stored, supplied):
+        raise AppError('The name or password does not match this group.', 401)
+
+
+def invite_group(db, payload):
+    code = field(payload, 'code', 'the group code', 10).upper()
+    group = db.execute('SELECT id FROM groups WHERE code = ?', (code,)).fetchone()
+    if not group:
+        raise AppError('Group code not found. Check it with your hostelmate.', 404)
+    return group['id']
+
+
+def find_group_member(db, group_id, name):
+    return db.execute('SELECT * FROM members WHERE group_id = ? AND username = ?',
+                      (group_id, name.casefold())).fetchone()
+
+
+def sign_into_group(db, payload, token):
+    group_id = invite_group(db, payload)
+    name = field(payload, 'name', 'your name', 35)
+    member = find_group_member(db, group_id, name)
+    check_password(member, input_password(payload))
+    if member['left_at']:
+        raise AppError('You left this group. Use Join with a code to rejoin it.', 403)
+    incoming_id = member['account_id'] or member['id']
+    session = session_for(db, token)
+    account_id = session['account_id'] if session else incoming_id
+    lock_accounts(db, account_id, incoming_id)
+
+    current = find_group_member(db, group_id, name)
+    if current['left_at'] or (current['account_id'] or current['id']) != incoming_id:
+        raise AppError('This membership changed. Try signing in again.', 409)
+    if not session:
+        return new_session(db, member['id'], token)
+    if not session_for(db, token):
+        raise AppError('Your session changed. Reload and try again.', 409)
+
+    if incoming_id != account_id:
+        if db.execute('''SELECT 1 FROM members AS existing JOIN members AS incoming ON existing.group_id = incoming.group_id
+                         WHERE COALESCE(existing.account_id, existing.id) = ?
+                           AND COALESCE(incoming.account_id, incoming.id) = ? LIMIT 1''',
+                      (account_id, incoming_id)).fetchone():
+            raise AppError('These accounts already have memberships in a group in common.', 409)
+        db.execute('''DELETE FROM sessions WHERE member_id IN
+                      (SELECT id FROM members WHERE id = ? OR account_id = ?)''', (incoming_id, incoming_id))
+        db.execute('UPDATE members SET account_id = ? WHERE id = ? OR account_id = ?',
+                   (account_id, incoming_id, incoming_id))
+    select_member(db, token, member['id'])
+    return None
+
+
+def authenticate(db, action, payload, token):
+    if action == 'login':
+        return sign_into_group(db, payload, token)
+
+    session = locked_session(db, token)
+    account_id = session['account_id'] if session else None
+    if session:
+        profile = db.execute('SELECT name, password FROM members WHERE id = ?', (account_id,)).fetchone()
+        name = field(payload, 'name', 'your name', 35) if action == 'join' and 'name' in payload else profile['name']
+    else:
+        name = field(payload, 'name', 'your name', 35)
+        password = input_password(payload)
+
     if action == 'create':
         group_id = add_group(db, field(payload, 'group', 'a group name', 45))
+        member_id = add_member(db, group_id, name, profile['password'] if session else password_hash(password), account_id)
     else:
-        code = field(payload, 'code', 'the group code', 10).upper()
-        group = db.execute('SELECT id FROM groups WHERE code = ?', (code,)).fetchone()
-        if not group:
-            raise AppError('Group code not found. Check it with your hostelmate.', 404)
-        group_id = group['id']
-    if action == 'login':
-        account = db.execute('SELECT id, password FROM members WHERE group_id = ? AND username = ?',
-                             (group_id, name.casefold())).fetchone()
-        salt = account['password'].split(':')[0] if account else '0' * 32
-        supplied = password_hash(password, salt)
-        if not account or not hmac.compare_digest(account['password'], supplied):
-            raise AppError('The name or password does not match this group.', 401)
-        member = account['id']
-    else:
-        member = add_member(db, group_id, name, password_hash(password))
-    return new_session(db, member, token)
+        group_id = invite_group(db, payload)
+        prior = find_group_member(db, group_id, name) if not session else None
+        if prior:
+            lock_accounts(db, prior['account_id'] or prior['id'])
+        lock_group(db, group_id)
+        if session:
+            existing = db.execute('''SELECT * FROM members WHERE group_id = ? AND (id = ? OR account_id = ?)''',
+                                  (group_id, account_id, account_id)).fetchone()
+        else:
+            existing = find_group_member(db, group_id, name)
+        if existing and (session or existing['left_at']):
+            if not session:
+                if not prior or (prior['account_id'] or prior['id']) != (existing['account_id'] or existing['id']):
+                    raise AppError('This membership changed. Try joining again.', 409)
+                check_password(existing, password)
+            member_id = existing['id']
+            if existing['left_at']:
+                db.execute('UPDATE members SET left_at = NULL WHERE id = ?', (member_id,))
+        else:
+            member_id = add_member(db, group_id, name, profile['password'] if session else password_hash(password), account_id)
+    if not session:
+        return new_session(db, member_id, token)
+    select_member(db, token, member_id)
+    return None
 
 
 def get_entries(db, group, member, approved_only=False):
@@ -358,7 +514,7 @@ def balances_for(entries, viewer, members):
 def group_state(db, viewer):
     group = dict(db.execute('SELECT * FROM groups WHERE id = ?', (viewer['group_id'],)).fetchone())
     members = [dict(member) for member in db.execute(
-        'SELECT id, name, colour, upi_id FROM members WHERE group_id = ? ORDER BY id', (group['id'],))]
+        'SELECT id, name, colour, upi_id, left_at IS NULL AS active FROM members WHERE group_id = ? ORDER BY id', (group['id'],))]
     entries = get_entries(db, group['id'], viewer['id'])
     balances = balances_for(entries, viewer['id'], [member['id'] for member in members])
     today = now()
@@ -367,6 +523,18 @@ def group_state(db, viewer):
     reminder = today.strftime('%B') if month_end and viewer['reminder_seen'] != period and any(balances.values()) else None
     return {'group': group, 'me': viewer['id'], 'members': members, 'entries': entries,
             'balances': balances, 'reminder': reminder}
+
+
+def session_state(db, session):
+    if not session:
+        return {'me': None}
+    profile = db.execute('SELECT id, name FROM members WHERE id = ?', (session['account_id'],)).fetchone()
+    groups = account_groups(db, session['account_id'])
+    viewer = active_member(db, session, groups)
+    state = group_state(db, viewer) if viewer else {'me': None}
+    return {**state, 'account': dict(profile), 'groups': [
+        {'id': group['id'], 'name': group['name'], 'member_count': group['member_count']} for group in groups
+    ]}
 
 
 def payment_details(payload):
@@ -413,9 +581,10 @@ def save_expense(db, viewer, payload):
     participants = payload.get('shares')
     if mode not in ('equal', 'custom') or not isinstance(participants, dict) or not participants:
         raise AppError('Choose at least one person for this expense.')
-    members = {str(row['id']): row['id'] for row in db.execute('SELECT id FROM members WHERE group_id = ?', (group,))}
+    members = {str(row['id']): row['id'] for row in db.execute(
+        'SELECT id FROM members WHERE group_id = ? AND left_at IS NULL', (group,))}
     if any(member not in members for member in participants):
-        raise AppError('Everyone on the ticket must belong to your group.')
+        raise AppError('Remove anyone who has left the group or is outside it.')
     ordered = sorted((members[member], value) for member, value in participants.items())
     if mode == 'equal':
         base, remainder = divmod(amount, len(ordered))
@@ -474,8 +643,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == '/api/state':
             with database(write=True) as db:
                 purge_old_entries(db)
-                viewer = member_for(db, self.token())
-                self.respond(200, group_state(db, viewer) if viewer else {'me': None})
+                state = session_state(db, locked_session(db, self.token()))
+            self.respond(200, state)
         else:
             self.respond(404, {'error': 'Page not found.'})
 
@@ -501,13 +670,21 @@ class Handler(BaseHTTPRequestHandler):
                     cookie = authenticate(db, path.rsplit('/', 1)[1], payload, token)
                     result = {}
                 elif path == '/api/logout':
+                    locked_session(db, token)
                     db.execute('DELETE FROM sessions WHERE token = ?', (token,))
                     cookie, result = '', {}
                 else:
-                    viewer = member_for(db, token)
-                    if not viewer:
+                    session = locked_session(db, token)
+                    if not session:
                         raise AppError('Sign in to continue.', 401)
-                    result = self.update(db, viewer, path, payload)
+                    if path in ('/api/groups/switch', '/api/groups/leave'):
+                        result = change_membership(db, session, payload.get('group_id'), leave=path.endswith('/leave'))
+                    else:
+                        viewer = active_member(db, session)
+                        expected = self.headers.get('X-Splitym-Member')
+                        if not viewer or (expected is not None and expected != str(viewer['id'])):
+                            raise AppError('Your active group changed. Reload and try again.', 409)
+                        result = self.update(db, viewer, path, payload)
             self.respond(200, result, cookie=cookie)
         except AppError as error:
             self.respond(error.status, {'error': str(error)})
@@ -525,20 +702,26 @@ class Handler(BaseHTTPRequestHandler):
             db.execute('UPDATE members SET upi_id = ? WHERE id = ?', (upi_id, viewer['id']))
             return {'upi_id': upi_id}
         if path == '/api/expenses':
+            lock_group(db, viewer['group_id'])
             return save_expense(db, viewer, payload)
         if path == '/api/settlements':
+            lock_group(db, viewer['group_id'])
             return save_settlement(db, viewer, payload)
         if path == '/api/reminder':
             db.execute('UPDATE members SET reminder_seen = ? WHERE id = ?', (now().strftime('%Y-%m'), viewer['id']))
             return {}
         match = re.fullmatch(r'/api/expenses/(\d+)/(approve|delete)', path)
         if match:
+            lock_group(db, viewer['group_id'])
             entry_id, action = match.groups()
             entry = db.execute('SELECT status FROM entries WHERE id = ? AND payer = ? AND kind = ?',
                                (entry_id, viewer['id'], 'expense')).fetchone()
             if not entry or (action == 'delete' and entry['status'] != 'draft'):
                 raise AppError('This draft ticket is unavailable.', 404)
             if action == 'approve':
+                if entry['status'] == 'draft' and db.execute('''SELECT 1 FROM shares JOIN members ON members.id = shares.member_id
+                                      WHERE shares.entry_id = ? AND members.left_at IS NOT NULL''', (entry_id,)).fetchone():
+                    raise AppError('A person on this draft left the group. Edit the ticket before approving it.', 409)
                 db.execute("UPDATE entries SET status = 'approved' WHERE id = ?", (entry_id,))
             else:
                 db.execute('DELETE FROM entries WHERE id = ?', (entry_id,))

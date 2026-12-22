@@ -32,6 +32,10 @@ The migration is optional. If you skip it, Railway starts with an empty ledger.
 
 Choose **Create a group** from the welcome screen. Choose **Invite** to see the group code. Each friend opens the same splitym server, selects **Join with a code**, and creates their own sign-in. Keep the group code, name and password to sign in again.
 
+Open your profile to see your groups. **Create a group** and **Join with a code** add another membership to your current account. Use **Sign in to a group** to link groups from another account by entering its group credentials. Select a group in your profile to switch to it. You can sign back in with the credentials for any group you still belong to.
+
+Open the active group’s member list and choose **Delete / leave group** to remove it from your account. The shared ledger and recorded balances stay available to its remaining members. If you leave your last group, you can create or join a group from the same session.
+
 For a trial with friends on the same trusted private network, stop the local server and start it with these settings in PowerShell.
 
 ```powershell
