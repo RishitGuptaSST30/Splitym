@@ -7,6 +7,7 @@ const rupees = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'IN
 const shortDate = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short' });
 const fullDate = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
 const icons = {
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
   logo: '<path d="M5 5h10l4 4v10H5zM15 5v4h4M8 12h8M8 15h5"/>',
   overview: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.3"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.3"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.3"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.3"/>',
   activity: '<path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21zM8.5 8h7M8.5 12h7"/>',
@@ -31,7 +32,6 @@ let activeReminder;
 let lastOpener;
 let updating = false;
 let mutationVersion = 0;
-let upiCopyTimer;
 
 function icon(name) {
   return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
@@ -154,11 +154,18 @@ function actionLink(label, target) {
   return `<button class="text-btn" type="button" data-page="${target}">${label} ${icon('right')}</button>`;
 }
 
-function balanceRow(member, allowSettle = false) {
+function upiCopyButton(member) {
+  const label = member.id === state.me ? 'Copy your UPI ID' : `Copy UPI ID for ${member.name}`;
+  return `<button type="button" class="square-btn" data-upi="copy" data-upi-member="${member.id}"
+    aria-label="${escape(label)}" title="${escape(label)}">${icon('copy')}</button>`;
+}
+
+function balanceRow(member, { allowSettle = false, showUpi = false } = {}) {
   const value = state.balances[member.id];
+  const upi = showUpi && member.upi_id ? `<span class="row-meta row-upi"><span>${escape(member.upi_id)}</span>${upiCopyButton(member)}</span>` : '';
   return `<div class="row">
     ${avatar(member)}<div class="row-main"><span class="row-title">${escape(member.name)}</span>
-    <span class="row-meta">${value > 0 ? 'Owes you' : value < 0 ? 'You owe' : 'Settled up'}</span></div>
+    <div class="row-details">${upi}<span class="row-meta">${value > 0 ? 'Owes you' : value < 0 ? 'You owe' : 'Settled up'}</span></div></div>
     <span class="row-value ${value > 0 ? 'positive' : value < 0 ? 'negative' : 'neutral'}">${money(value, true)}</span>
     ${allowSettle && value < 0 ? `<button type="button" class="btn secondary settle-action" data-settle="${member.id}" aria-label="Settle up with ${escape(member.name)}">Settle up</button>` : ''}
   </div>`;
@@ -181,11 +188,12 @@ function empty(title, copy, button = '') {
   return `<div class="empty"><strong>${title}</strong><p>${copy}</p>${button}</div>`;
 }
 
-function upiControls(upiId, editing = false) {
+function upiControls(member, editing = false) {
+  const upiId = member.upi_id;
   if (upiId && !editing) {
     return `<div class="upi-row">
       <span class="upi-value">${escape(upiId)}</span>
-      <button type="button" class="btn secondary" data-upi="copy" aria-describedby="upi-title"><span aria-live="polite">Copy</span></button>
+      ${upiCopyButton(member)}
       <button type="button" class="square-btn" data-upi="edit" aria-label="Edit UPI ID"><span aria-hidden="true">✏️</span></button>
     </div>`;
   }
@@ -223,14 +231,14 @@ function dashboard(me) {
     </section>
     <section class="panel upi-card" id="upi-card" aria-labelledby="upi-title">
       <h2 id="upi-title">Your UPI ID</h2>
-      <div id="upi-controls">${upiControls(me.upi_id)}</div>
+      <div id="upi-controls">${upiControls(me)}</div>
     </section>
     <div class="dashboard-grid">
       <section class="panel"><div class="panel-head"><h2>Recent activity</h2>${actionLink('View activity', 'activity')}</div>
         <div>${activity.map(entryRow).join('') || empty('No expenses yet', 'Add a ticket after you pay for a shared expense.', '<button type="button" class="text-btn" data-action="expense">Add an expense</button>')}</div>
       </section>
       <section class="panel"><div class="panel-head"><h2>Roommate balances</h2>${actionLink('View people', 'people')}</div>
-        <div>${others.slice(0, 6).map(member => balanceRow(member, true)).join('') || empty('It’s just you so far', 'Share your invite code to add your hostelmates.')}</div>
+        <div>${others.slice(0, 6).map(member => balanceRow(member, { allowSettle: true, showUpi: true })).join('') || empty('It’s just you so far', 'Share your invite code to add your hostelmates.')}</div>
       </section>
     </div>`;
 }
@@ -255,7 +263,7 @@ function peoplePage() {
   return `<div class="page-heading"><div><h1>People</h1><p>${state.members.length} ${state.members.length === 1 ? 'person' : 'people'} in ${escape(state.group.name)}.</p></div>
     <button class="btn secondary" data-action="invite" type="button">${icon('link')} Invite</button></div>
     <section class="panel"><div class="panel-head"><h2>Your balances</h2></div><div>
-    ${others.map(member => balanceRow(member, true)).join('') || empty('Invite your hostelmates', 'Give them your group code so you can split expenses together.')}
+    ${others.map(member => balanceRow(member, { allowSettle: true })).join('') || empty('Invite your hostelmates', 'Give them your group code so you can split expenses together.')}
     </div></section>`;
 }
 
@@ -487,7 +495,7 @@ async function mutate(button, action, onError = errorMessage) {
 function renderUpiControls(editing, focus) {
   const controls = document.querySelector('#upi-controls');
   if (!controls) return;
-  controls.innerHTML = upiControls(lookup(state.me).upi_id, editing);
+  controls.innerHTML = upiControls(lookup(state.me), editing);
   if (focus) controls.querySelector(focus).focus({ preventScroll: true });
 }
 
@@ -523,18 +531,16 @@ async function saveUpi(form, button) {
   }
 }
 
-async function copyUpi(button) {
-  const upiId = lookup(state.me).upi_id;
+async function copyUpi(memberId) {
+  const upiId = lookup(memberId)?.upi_id;
+  if (!upiId) return;
   try {
     await navigator.clipboard.writeText(upiId);
   } catch {
     window.prompt('Copy this UPI ID', upiId);
     return;
   }
-  const label = button.querySelector('span');
-  label.textContent = 'Copied';
-  clearTimeout(upiCopyTimer);
-  upiCopyTimer = setTimeout(() => { label.textContent = 'Copy'; }, 1600);
+  announce('UPI ID copied');
 }
 
 document.addEventListener('submit', event => {
@@ -594,7 +600,7 @@ document.addEventListener('click', event => {
   const data = button.dataset;
   if (data.upi === 'edit') renderUpiControls(true, '[name="upi_id"]');
   if (data.upi === 'cancel' && !updating) renderUpiControls(false, '[data-upi="edit"]');
-  if (data.upi === 'copy') copyUpi(button);
+  if (data.upi === 'copy') copyUpi(Number(data.upiMember));
   if (data.page) changePage(data.page);
   if (data.filter) {
     activityFilter = data.filter;

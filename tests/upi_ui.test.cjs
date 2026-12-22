@@ -7,10 +7,11 @@ const { runInNewContext } = require('node:vm');
 const source = readFileSync(path.join(__dirname, '../app.js'), 'utf8');
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-async function overview({ upiId = null, clipboard, saveError } = {}) {
+async function overview({ upiId = null, roommates = [], balances = {}, clipboard, saveError } = {}) {
   const member = { id: 1, name: 'Alice', colour: 'blue', upi_id: upiId };
-  const state = { me: member.id, group: { name: 'Hostel' }, members: [member], balances: {}, entries: [] };
+  const state = { me: member.id, group: { name: 'Hostel' }, members: [member, ...roommates], balances, entries: [] };
   const app = {};
+  const toast = { hidden: true };
   const listeners = new Map();
   const requests = [];
   const prompts = [];
@@ -19,7 +20,7 @@ async function overview({ upiId = null, clipboard, saveError } = {}) {
   const controls = { querySelector: selector => ({ focus: () => { focus = selector; } }) };
   const dialog = { addEventListener() {} };
   const document = {
-    querySelector: selector => ({ '#app': app, '#dialog': dialog, '#toast': {}, '#upi-controls': controls })[selector],
+    querySelector: selector => ({ '#app': app, '#dialog': dialog, '#toast': toast, '#upi-controls': controls })[selector],
     addEventListener: (type, handler) => listeners.set(type, handler),
   };
   runInNewContext(source, {
@@ -41,8 +42,8 @@ async function overview({ upiId = null, clipboard, saveError } = {}) {
     },
   });
   await flush();
-  const click = (action, props = {}) => listeners.get('click')({
-    target: { closest: () => ({ dataset: { upi: action }, ...props }) },
+  const click = (action, memberId = member.id) => listeners.get('click')({
+    target: { closest: () => ({ dataset: { upi: action, upiMember: String(memberId) } }) },
   });
   const submit = async value => {
     const error = {};
@@ -70,7 +71,8 @@ async function overview({ upiId = null, clipboard, saveError } = {}) {
     });
     assert.equal(prevented, true);
   };
-  return { app, controls, click, submit, escapeEdit, requests, prompts, focus: () => focus, expireFeedback: () => timer() };
+  return { app, controls, click, submit, escapeEdit, requests, prompts, toast,
+    focus: () => focus, expireFeedback: () => timer() };
 }
 
 test('validates the unset form and switches inline to the saved value', async () => {
@@ -122,16 +124,35 @@ test('keeps the editor open and shows a failed save inline', async () => {
   assert.match(ui.controls.innerHTML, />alice@bank</);
 });
 
-test('copies the saved ID and restores the Copy label after feedback', async () => {
+test('uses matching compact controls and briefly announces a successful copy', async () => {
   const copied = [];
   const ui = await overview({ upiId: 'alice@bank', clipboard: { writeText: async value => copied.push(value) } });
-  const label = { textContent: 'Copy' };
-  ui.click('copy', { querySelector: () => label });
+  assert.match(ui.app.innerHTML, /class="square-btn" data-upi="copy"[^>]*aria-label="Copy your UPI ID"/);
+  assert.match(ui.app.innerHTML, /class="square-btn" data-upi="edit"[^>]*aria-label="Edit UPI ID"/);
+  ui.click('copy');
   await flush();
   assert.deepEqual(copied, ['alice@bank']);
-  assert.equal(label.textContent, 'Copied');
+  assert.equal(ui.toast.textContent, 'UPI ID copied');
+  assert.equal(ui.toast.hidden, false);
   ui.expireFeedback();
-  assert.equal(label.textContent, 'Copy');
+  assert.equal(ui.toast.hidden, true);
+});
+
+test('shows a roommate’s UPI ID before their balance status and copies that ID', async () => {
+  const copied = [];
+  const ui = await overview({
+    upiId: 'alice@bank',
+    roommates: [{ id: 2, name: 'Bob', colour: 'green', upi_id: 'bob@bank' },
+      { id: 3, name: 'Charlie', colour: 'pink', upi_id: null }],
+    balances: { 2: 1000, 3: 0 },
+    clipboard: { writeText: async value => copied.push(value) },
+  });
+  assert.match(ui.app.innerHTML, /row-title">Bob<\/span>\s*<div class="row-details">.*bob@bank.*<button[^>]*data-upi-member="2"\s+aria-label="Copy UPI ID for Bob".*<\/button><\/span><span class="row-meta">Owes you<\/span>/s);
+  assert.match(ui.app.innerHTML, /row-title">Charlie<\/span>\s*<div class="row-details"><span class="row-meta">Settled up<\/span>/);
+  assert.doesNotMatch(ui.app.innerHTML, /data-upi-member="3"/);
+  ui.click('copy', 2);
+  await flush();
+  assert.deepEqual(copied, ['bob@bank']);
 });
 
 test('offers manual copy when clipboard access is missing or denied', async () => {
