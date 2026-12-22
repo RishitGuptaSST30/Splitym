@@ -38,6 +38,7 @@ RETENTION_DAYS = 37
 UPI_ID_PATTERN = re.compile(r'[A-Za-z0-9._-]+@[A-Za-z0-9]+')
 ASSETS = {
     '/': ('index.html', 'text/html; charset=utf-8'),
+    '/favicon.ico': ('favicon.ico', 'image/x-icon'),
     '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
     '/styles.css': ('styles.css', 'text/css; charset=utf-8'),
 }
@@ -483,7 +484,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise AppError('Send a JSON request.', 415)
             origin = self.headers.get('Origin')
             if origin and urlparse(origin).netloc != self.headers.get('Host'):
-                raise AppError('Open splitym directly to make changes.', 403)
+                raise AppError('Open Splitym directly to make changes.', 403)
             length = int(self.headers.get('Content-Length', '0'))
             if not 0 < length <= 64_000:
                 raise AppError('Invalid request size.', 413)

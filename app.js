@@ -6,9 +6,9 @@ const toast = document.querySelector('#toast');
 const rupees = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0, maximumFractionDigits: 2 });
 const shortDate = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short' });
 const fullDate = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+const brand = '<div class="brand"><img class="brand-mark" src="/favicon.ico" width="35" height="35" alt="">Splitym</div>';
 const icons = {
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
-  logo: '<path d="M5 5h10l4 4v10H5zM15 5v4h4M8 12h8M8 15h5"/>',
   overview: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.3"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.3"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.3"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.3"/>',
   activity: '<path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21zM8.5 8h7M8.5 12h7"/>',
   people: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2M16 5a3 3 0 0 1 0 6m1 3a4 4 0 0 1 4 4v2"/>',
@@ -98,7 +98,7 @@ function render(preserveUpi = false) {
   if (!state?.me) {
     app.innerHTML = `<main class="welcome">
       <section class="welcome-card" aria-labelledby="welcome-title">
-        <div class="brand"><span class="brand-mark">${icon('logo')}</span>splitym</div>
+        ${brand}
         <h1 id="welcome-title">Split expenses with your hostelmates</h1>
         <p>Start a group for your hostel or use an invite code from a friend.</p>
         <div class="account-actions">
@@ -117,7 +117,7 @@ function render(preserveUpi = false) {
   app.innerHTML = `
     <div class="shell">
       <aside class="sidebar">
-        <div class="brand"><span class="brand-mark">${icon('logo')}</span>splitym</div>
+        ${brand}
         <nav class="nav" aria-label="Main navigation">
           <div class="nav-label">Workspace</div>
           ${navButton('Overview', 'overview')}${navButton('Activity', 'activity')}${navButton('People', 'people')}
@@ -133,7 +133,7 @@ function render(preserveUpi = false) {
       <div class="workspace">
         <header class="topbar">
           <div class="group-context">
-            <span class="brand-mark mobile-brand" aria-label="splitym">${icon('logo')}</span>
+            <img class="brand-mark mobile-brand" src="/favicon.ico" width="35" height="35" alt="Splitym">
             <span class="group-title">${title}</span>
           </div>
           <div class="toolbar">
@@ -423,9 +423,9 @@ function invite() {
   url.searchParams.set('join', state.group.code);
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
   openDialog('Invite hostelmates', `
-    <p>Friends can pick <strong>Join with a code</strong> in splitym and enter this code.</p>
+    <p>Friends can pick <strong>Join with a code</strong> in Splitym and enter this code.</p>
     <div class="invite-code">${escape(state.group.code)}</div>
-    ${local ? '<p>Open splitym at a shared network address to invite friends on other devices.</p>' : ''}
+    ${local ? '<p>Open Splitym at a shared network address to invite friends on other devices.</p>' : ''}
     <div class="dialog-actions"><button type="button" class="btn secondary" data-copy="${escape(state.group.code)}">Copy code</button>
     ${local ? '' : `<button type="button" class="btn primary" data-copy="${escape(url.href)}">Copy invite link</button>`}</div>`);
 }
