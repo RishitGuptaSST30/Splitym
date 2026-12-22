@@ -39,6 +39,7 @@ UPI_ID_PATTERN = re.compile(r'[A-Za-z0-9._-]+@[A-Za-z0-9]+')
 ASSETS = {
     '/': ('index.html', 'text/html; charset=utf-8'),
     '/favicon.ico': ('favicon.ico', 'image/x-icon'),
+    '/favicon-32.png': ('favicon-32.png', 'image/png'),
     '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
     '/styles.css': ('styles.css', 'text/css; charset=utf-8'),
 }
