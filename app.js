@@ -117,17 +117,6 @@ function leaveGroupButton(groupId) {
   return `<div class="group-members-footer"><button type="button" class="text-btn" data-action="leave-group" data-group="${groupId}">Delete / leave group</button></div>`;
 }
 
-function groupMembers(me, title) {
-  return `<section class="group-members" id="group-members" popover aria-labelledby="group-members-title" tabindex="-1" autofocus>
-    <div class="group-members-head">
-      <h2 id="group-members-title">${title} members</h2>
-      ${groupInviteButton}
-    </div>
-    ${groupMemberList(me)}
-    ${leaveGroupButton(state.group.id)}
-  </section>`;
-}
-
 function render(preserveUpi = false) {
   if (!state?.me) {
     const signedIn = state?.account;
@@ -158,11 +147,6 @@ function render(preserveUpi = false) {
           <div class="nav-label">Workspace</div>
           ${navButton('Overview', 'overview')}${navButton('Activity', 'activity')}${navButton('People', 'people')}
         </nav>
-        <div class="side-bottom">
-          <button class="group-button" type="button" popovertarget="group-members">
-            ${groupButtonContent(title, state.members.filter(isActiveMember).length)}
-          </button>
-        </div>
       </aside>
       <div class="workspace">
         <header class="topbar">
@@ -177,8 +161,7 @@ function render(preserveUpi = false) {
         </header>
         <main class="page" id="main" tabindex="-1">${page === 'people' ? peoplePage() : page === 'activity' ? activityPage() : dashboard(me)}</main>
       </div>
-    </div>
-    ${groupMembers(me, title)}`;
+    </div>`;
   if (upiCard) {
     document.querySelector('#upi-card').replaceWith(upiCard);
     upiFocus?.focus({ preventScroll: true });
@@ -471,7 +454,7 @@ function authForm(mode, code = '') {
     </form>`);
 }
 
-function confirmLeaveGroup(groupId, fromAccount) {
+function confirmLeaveGroup(groupId) {
   const group = state.groups.find(group => group.id === groupId);
   if (!group) return;
   openDialog(`Leave ${escape(group.name)}?`, `
@@ -479,7 +462,7 @@ function confirmLeaveGroup(groupId, fromAccount) {
     <p>${state.groups.length === 1 ? 'This is your last group. You’ll stay signed in and can create or join another group.' : 'You can rejoin later with a group invite code.'}</p>
     <div class="error" role="alert" hidden></div>
     <div class="dialog-actions">
-      <button type="button" class="btn secondary" ${fromAccount ? 'data-action="account" data-expand-group' : 'data-action="close"'}>Cancel</button>
+      <button type="button" class="btn secondary" data-action="account" data-expand-group>Cancel</button>
       <button type="button" class="btn primary" data-action="confirm-leave-group" data-group="${groupId}">Leave group</button>
     </div>`);
 }
@@ -689,10 +672,7 @@ document.addEventListener('click', event => {
   if (data.action === 'close') closeDialog();
   if (data.action === 'expense') expenseForm();
   if (data.action === 'account') account(data.expandGroup !== undefined);
-  if (data.action === 'invite') {
-    button.closest('#group-members')?.hidePopover();
-    invite();
-  }
+  if (data.action === 'invite') invite();
   if (data.action === 'switch-group' || data.action === 'confirm-leave-group') mutate(button, async () => {
     const groupId = Number(data.group);
     const group = state.groups.find(group => group.id === groupId);
@@ -703,10 +683,7 @@ document.addEventListener('click', event => {
     if (!dialog.open) document.querySelector('.avatar-button, .welcome [data-auth="create"]')?.focus({ preventScroll: true });
     announce(switching ? `Switched to ${group.name}` : `Left ${group.name}`);
   });
-  if (data.action === 'leave-group') {
-    button.closest('#group-members')?.hidePopover();
-    confirmLeaveGroup(Number(data.group), dialog.open);
-  }
+  if (data.action === 'leave-group') confirmLeaveGroup(Number(data.group));
   if (data.action === 'logout') mutate(button, async () => {
     await api('/logout', {});
     closeDialog();
