@@ -31,6 +31,7 @@ let activeReminder;
 let lastOpener;
 let updating = false;
 let mutationVersion = 0;
+let upiCopyTimer;
 
 function icon(name) {
   return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
@@ -93,7 +94,7 @@ function navButton(label, key) {
   return `<button type="button" data-page="${key}" ${page === key ? 'aria-current="page"' : ''}>${icon(key)} ${label}</button>`;
 }
 
-function render() {
+function render(preserveUpi = false) {
   if (!state?.me) {
     app.innerHTML = `<main class="welcome">
       <section class="welcome-card" aria-labelledby="welcome-title">
@@ -109,6 +110,8 @@ function render() {
     </main>`;
     return;
   }
+  const upiCard = preserveUpi ? document.querySelector('#upi-card') : null;
+  const upiFocus = upiCard?.contains(document.activeElement) ? document.activeElement : null;
   const me = lookup(state.me);
   const title = escape(state.group.name);
   app.innerHTML = `
@@ -141,6 +144,10 @@ function render() {
         <main class="page" id="main" tabindex="-1">${page === 'people' ? peoplePage() : page === 'activity' ? activityPage() : dashboard(me)}</main>
       </div>
     </div>`;
+  if (upiCard) {
+    document.querySelector('#upi-card').replaceWith(upiCard);
+    upiFocus?.focus({ preventScroll: true });
+  }
 }
 
 function actionLink(label, target) {
@@ -174,6 +181,28 @@ function empty(title, copy, button = '') {
   return `<div class="empty"><strong>${title}</strong><p>${copy}</p>${button}</div>`;
 }
 
+function upiControls(upiId, editing = false) {
+  if (upiId && !editing) {
+    return `<div class="upi-row">
+      <span class="upi-value">${escape(upiId)}</span>
+      <button type="button" class="btn secondary" data-upi="copy" aria-describedby="upi-title"><span aria-live="polite">Copy</span></button>
+      <button type="button" class="square-btn" data-upi="edit" aria-label="Edit UPI ID"><span aria-hidden="true">✏️</span></button>
+    </div>`;
+  }
+  return `<form data-form="upi" aria-labelledby="upi-title" novalidate>
+    <div class="upi-row">
+      <label class="field upi-field"><span class="sr-only">UPI ID</span>
+        <input name="upi_id" type="text" value="${escape(upiId)}" placeholder="name@bank" autocomplete="off"
+          autocapitalize="none" spellcheck="false" required aria-describedby="upi-hint upi-error">
+      </label>
+      <button type="submit" class="btn primary">Confirm</button>
+      ${upiId ? '<button type="button" class="btn secondary" data-upi="cancel">Cancel</button>' : ''}
+    </div>
+    <p class="hint" id="upi-hint">Visible to members of this group.</p>
+    <p class="error" id="upi-error" role="alert"></p>
+  </form>`;
+}
+
 function dashboard(me) {
   const values = Object.values(state.balances);
   const owed = values.filter(value => value > 0).reduce((sum, value) => sum + value, 0);
@@ -191,6 +220,10 @@ function dashboard(me) {
       </div>
       <div class="stat"><span class="stat-icon mint">${icon('down')}</span><span>You’re owed</span><strong class="positive">${money(owed)}</strong></div>
       <div class="stat"><span class="stat-icon rose">${icon('up')}</span><span>You owe</span><strong class="negative">${money(owe)}</strong></div>
+    </section>
+    <section class="panel upi-card" id="upi-card" aria-labelledby="upi-title">
+      <h2 id="upi-title">Your UPI ID</h2>
+      <div id="upi-controls">${upiControls(me.upi_id)}</div>
     </section>
     <div class="dashboard-grid">
       <section class="panel"><div class="panel-head"><h2>Recent activity</h2>${actionLink('View activity', 'activity')}</div>
@@ -407,9 +440,11 @@ async function refresh({ force = false, reminder = true } = {}) {
   const next = await api('/state');
   if (version !== mutationVersion || (!force && updating)) return;
   const changed = JSON.stringify(state) !== JSON.stringify(next);
+  const preserveUpi = !force && next.me && next.me === state?.me &&
+    next.members.find(member => member.id === next.me)?.upi_id === lookup(state.me).upi_id;
   if (!next.me && state?.me) closeDialog();
   state = next;
-  if (changed || force) render();
+  if (changed || force) render(preserveUpi);
   if (reminder && state.me) showReminder();
 }
 
@@ -434,7 +469,7 @@ function errorMessage(error) {
   } else announce(error.message);
 }
 
-async function mutate(button, action) {
+async function mutate(button, action, onError = errorMessage) {
   if (updating) return;
   updating = true;
   mutationVersion++;
@@ -442,18 +477,76 @@ async function mutate(button, action) {
   try {
     await action();
   } catch (error) {
-    errorMessage(error);
+    onError(error);
   } finally {
     updating = false;
     button.disabled = false;
   }
 }
 
+function renderUpiControls(editing, focus) {
+  const controls = document.querySelector('#upi-controls');
+  if (!controls) return;
+  controls.innerHTML = upiControls(lookup(state.me).upi_id, editing);
+  if (focus) controls.querySelector(focus).focus({ preventScroll: true });
+}
+
+function showUpiError(form, message, invalid = false) {
+  form.querySelector('.error').textContent = message;
+  if (invalid) form.elements.upi_id.setAttribute('aria-invalid', 'true');
+  else form.elements.upi_id.removeAttribute('aria-invalid');
+}
+
+async function saveUpi(form, button) {
+  if (updating) return;
+  const input = form.elements.upi_id;
+  const value = input.value.trim();
+  if (value.length > 128 || !/^[A-Za-z0-9._-]+@[A-Za-z0-9]+$/.test(value)) {
+    const message = value.length > 128 ? 'Enter a UPI ID (up to 128 characters).' : 'Enter a UPI ID in the format name@bank.';
+    showUpiError(form, message, true);
+    input.focus();
+    return;
+  }
+  showUpiError(form, '');
+  input.readOnly = true;
+  const cancel = form.querySelector('[data-upi="cancel"]');
+  if (cancel) cancel.disabled = true;
+  try {
+    await mutate(button, async () => {
+      const { upi_id } = await api('/upi', { upi_id: value });
+      lookup(state.me).upi_id = upi_id;
+      renderUpiControls(false, form.contains(document.activeElement) ? '[data-upi="copy"]' : null);
+    }, error => showUpiError(form, error.message));
+  } finally {
+    input.readOnly = false;
+    if (cancel) cancel.disabled = false;
+  }
+}
+
+async function copyUpi(button) {
+  const upiId = lookup(state.me).upi_id;
+  try {
+    await navigator.clipboard.writeText(upiId);
+  } catch {
+    window.prompt('Copy this UPI ID', upiId);
+    return;
+  }
+  const label = button.querySelector('span');
+  label.textContent = 'Copied';
+  clearTimeout(upiCopyTimer);
+  upiCopyTimer = setTimeout(() => { label.textContent = 'Copy'; }, 1600);
+}
+
 document.addEventListener('submit', event => {
   const form = event.target;
   if (!form.dataset.form) return;
   event.preventDefault();
-  mutate(event.submitter || form.querySelector('[type="submit"]'), async () => {
+  const submitter = event.submitter || form.querySelector('[type="submit"]');
+  if (form.dataset.form === 'upi') {
+    saveUpi(form, submitter);
+    return;
+  }
+  mutate(submitter, async () => {
     const fields = new FormData(form);
     const data = form.dataset;
     if (data.form === 'auth') {
@@ -499,6 +592,9 @@ document.addEventListener('click', event => {
   const button = event.target.closest('button');
   if (!button) return;
   const data = button.dataset;
+  if (data.upi === 'edit') renderUpiControls(true, '[name="upi_id"]');
+  if (data.upi === 'cancel' && !updating) renderUpiControls(false, '[data-upi="edit"]');
+  if (data.upi === 'copy') copyUpi(button);
   if (data.page) changePage(data.page);
   if (data.filter) {
     activityFilter = data.filter;
@@ -537,6 +633,20 @@ document.addEventListener('click', event => {
       button.textContent = 'Copied';
     }).catch(() => window.prompt('Copy this value', data.copy));
     else window.prompt('Copy this value', data.copy);
+  }
+});
+
+document.addEventListener('input', event => {
+  const form = event.target.form;
+  if (form?.dataset.form === 'upi') showUpiError(form, '');
+});
+
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || updating) return;
+  const cancel = event.target.closest('[data-form="upi"]')?.querySelector('[data-upi="cancel"]');
+  if (cancel) {
+    event.preventDefault();
+    cancel.click();
   }
 });
 
